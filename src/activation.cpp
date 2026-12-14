@@ -1,4 +1,5 @@
 #include "session_service.hpp"
+#include "reminders.hpp"
 #include "workspace_authorization.hpp"
 
 namespace loom_ai {
@@ -113,6 +114,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         const auto artifacts = bindOptional<WorkspaceSearchArtifactPort>(context, workspaceSearchArtifactKey,
                     session, &SessionService::bindSearch<WorkspaceSearchArtifactPort>);
         if (!artifacts.hasValue()) return pr::failedTask(artifacts.error());
+        const auto reminders = attachReminders(context, session);
+        if (!reminders.hasValue()) return pr::failedTask(reminders.error());
         const auto agent = bindOptional<AgentPort>(context, agentKey, session, &SessionService::agent);
         if (!agent.hasValue()) return pr::failedTask(agent.error());
         const auto harness = bindOptional<HarnessPort>(context, harnessKey, session, &SessionService::harness);

@@ -103,6 +103,7 @@ public:
     plugin_runtime::Task<void> cancelPreview(QString) override;
 
 private:
+    friend class Reminders;
     using Observer = std::function<void(const ports::SessionSnapshot&)>;
     using SummaryObserver = std::function<void(const ports::SummarySnapshot&)>;
     struct ViewState : ports::SessionSnapshot {
