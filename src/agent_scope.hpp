@@ -25,6 +25,8 @@ struct AgentScope {
     std::shared_ptr<WorkspaceSearchAdmission> search;
     ports::WorkspaceSearchScope directory;
     bool calling = false;
+    bool workflowRead = false;
+    bool workflowChecked() const { return workflowRead && checked_.contains("workflow-read"); }
     const QJsonArray& issuedCalls() const { return calls_; }
     void issueGoalSearch(QJsonArray calls) { calls_ = std::move(calls); }
     bool followup() const { return !calls_.isEmpty(); }

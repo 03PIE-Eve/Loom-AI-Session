@@ -20,6 +20,7 @@ target_include_directories(loom_ai_session_storage PUBLIC src)
 target_link_libraries(loom_ai_session_storage PUBLIC loom_ai_history PluginRuntime::Qt)
 add_library(loom_ai_session_service STATIC src/catalog.cpp src/session_service.cpp src/activation.cpp src/enhancements.cpp
     src/reminders.cpp
+    src/workflow_material.cpp src/schedules.cpp src/scheduled_dispatch.cpp
     src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/workspace_search_admission.cpp src/workspace_search.cpp
     src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/workflows.cpp src/workflow_wire.cpp
     src/conversation_title.cpp src/goals.cpp src/goal_model.cpp src/goal_search.cpp)
@@ -42,6 +43,10 @@ if(BUILD_TESTING)
     add_executable(loom_ai_session_cleanup_test tests/local_data_uninstall.cpp)
     target_link_libraries(loom_ai_session_cleanup_test PRIVATE loom_ai_session_storage)
     add_test(NAME session.cleanup COMMAND loom_ai_session_cleanup_test)
+    add_executable(loom_ai_reminders_test tests/reminders.cpp)
+    target_link_libraries(loom_ai_reminders_test PRIVATE loom_ai_session_service)
+    add_test(NAME session.reminders COMMAND loom_ai_reminders_test)
+    set_tests_properties(session.reminders PROPERTIES TIMEOUT 25)
     add_executable(loom_ai_session_service_test tests/session_service.cpp)
     target_link_libraries(loom_ai_session_service_test PRIVATE loom_ai_session_service)
     add_test(NAME session.service COMMAND loom_ai_session_service_test)
@@ -57,4 +62,7 @@ if(BUILD_TESTING)
     add_executable(loom_ai_session_goals_test tests/goals.cpp)
     target_link_libraries(loom_ai_session_goals_test PRIVATE loom_ai_session_service)
     add_test(NAME session.goals COMMAND loom_ai_session_goals_test)
+    add_executable(loom_ai_session_schedules_test tests/schedules.cpp)
+    target_link_libraries(loom_ai_session_schedules_test PRIVATE loom_ai_session_service)
+    add_test(NAME session.schedules COMMAND loom_ai_session_schedules_test)
 endif()

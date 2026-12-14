@@ -1,4 +1,5 @@
 #include "session_service.hpp"
+#include <QDateTime>
 #include <algorithm>
 #include <stdexcept>
 
@@ -62,6 +63,7 @@ QVector<ToolDescription> SessionService::materialTools() const
 bool SessionService::activeAgent(const std::shared_ptr<Run>& run) const
 {
     return run && run->agent && !run->finishing && !retiring() && agent_ && harness_ &&
+           (!run->scheduleValid || run->scheduleValid()) &&
            !run->stop.token().isCancellationRequested() && authorized(run->agent->baseline.route);
 }
 
@@ -217,11 +219,29 @@ void SessionService::update(const std::shared_ptr<Run>& run, PublicUpdate event)
     }
     onDisk([this, run, event = std::move(event)](HistoryLane::Storage& db) {
         const auto inserted = db->appendPublicEvent(run->admission.runId, event.id, event.kind, event.text);
+        if (inserted && !run->scheduleId.isEmpty() && event.kind == "approval_requested") {
+            const auto& route = run->agent->baseline.route;
+            const auto& material = run->agent->materials.front();
+            if (event.id != "workflow-read" || !db->recordScheduledWorkflowRead(run->admission, {"vllm", route.model, route.endpoint},
+                material.id, material.sha256, event.text, QDateTime::currentMSecsSinceEpoch()))
+                throw std::runtime_error("Scheduled material grant expired");
+        }
         return [this, run, event, inserted, state = catalog_.read(*db)] {
             if (!inserted) return;
             if (event.kind == "approval_requested" && activeAgent(run)) {
-                run->pendingAction = event.id;
-                run->pendingSummary = event.text;
+                if (run->scheduleId.isEmpty()) {
+                    run->pendingAction = event.id;
+                    run->pendingSummary = event.text;
+                } else {
+                    bool accepted = false;
+                    if (run->agent->decide(event.id, true)) {
+                        const auto status = agent_->withService([&](AgentPort& agent) {
+                            accepted = agent.answer(run->admission.runId, event.id, true);
+                        });
+                        accepted &= status.hasValue();
+                    }
+                    if (!accepted) run->stop.requestCancel();
+                }
             }
             replace(state);
         };

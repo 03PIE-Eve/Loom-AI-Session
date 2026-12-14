@@ -172,7 +172,7 @@ public:
     }
     bool answer(const QString& run, const QString& action, bool allow) override
     {
-        if (input.runId != run || (action != "action" && action != "read") || decision) return false;
+        if (input.runId != run || (action != "action" && action != "read" && action != "workflow-read") || decision) return false;
         decision = allow;
         return true;
     }

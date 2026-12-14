@@ -1,5 +1,6 @@
 #include "session_service.hpp"
 #include "reminders.hpp"
+#include "schedules.hpp"
 #include "workspace_authorization.hpp"
 
 namespace loom_ai {
@@ -84,6 +85,12 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!review.hasValue()) return pr::failedTask(review.error());
         auto roles = context.provide<TeamTextModelPort>({teamTextModelKey}, session);
         if (!roles.hasValue()) return pr::failedTask(roles.error());
+        auto materialFlow = context.provide<WorkflowMaterialPort>({workflowMaterialKey}, session);
+        if (!materialFlow.hasValue()) return pr::failedTask(materialFlow.error());
+        const auto receipts = bindOptional<ActionReceiptPort>(context, actionReceiptsKey, session, &SessionService::receipts);
+        if (!receipts.hasValue()) return pr::failedTask(receipts.error());
+        const auto schedules = attachSchedules(context, session);
+        if (!schedules.hasValue()) return pr::failedTask(schedules.error());
         const auto team = bindOptional<TeamTextPort>(context, teamTextKey, session, &SessionService::team);
         if (!team.hasValue()) return pr::failedTask(team.error());
         const auto templates = bindOptional<WorkflowTemplatePort>(context, workflowTemplateKey, session, &SessionService::workflow);
@@ -133,6 +140,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<SessionDetailsPort>({sessionDetailsKey}), pr::ServiceOutput::of<WorkflowSessionPort>({workflowSessionKey}),
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
+        pr::ServiceOutput::of<WorkflowMaterialPort>({workflowMaterialKey}),
         pr::ServiceOutput::of<TitleSessionPort>({titleSessionKey}),
         pr::ServiceOutput::of<GoalSessionPort>({goalSessionKey}), pr::ServiceOutput::of<GoalModelPort>({goalModelKey}),
         pr::ServiceOutput::of<GoalControlModelPort>({goalControlModelKey}),

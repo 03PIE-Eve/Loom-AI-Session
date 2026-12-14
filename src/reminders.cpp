@@ -98,6 +98,7 @@ class Reminders final : public ReminderSessionPort, public ReminderProposalModel
         auto result = readService<QVector<ReminderEntry>>(base_, [&](ReminderPort& port) { return port.list(history_); });
         if (!result.hasValue()) {
             error_ = QString::fromStdString(result.error().message);
+            reload_ = true;
             return;
         }
         QVector<HistoryReminder> deliveries;

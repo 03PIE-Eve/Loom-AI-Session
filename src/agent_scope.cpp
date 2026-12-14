@@ -110,7 +110,8 @@ bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 i
 
 bool AgentScope::finalReply(const AgentReply& reply) const
 {
-    if (featureFinal) return !calling && reply.text == *featureFinal && reply.references.isEmpty();
+    if (featureFinal) return !calling && reply.text == *featureFinal &&
+        (preset == "material-workflow" ? reply.references == baseline.materialIds : reply.references.isEmpty());
     return completed_ && !calling && reply.text == finalText_ && matches(reply.references, references_);
 }
 
@@ -120,6 +121,13 @@ QString AgentScope::reserve(const QString& action, const Material& metadata)
     if (!snapshot || calling || used_.contains(action) || action.isEmpty() || !metadata.bytes.isEmpty() ||
         snapshot->name != metadata.name || snapshot->sha256 != metadata.sha256 ||
         QCryptographicHash::hash(snapshot->bytes, QCryptographicHash::Sha256).toHex() != metadata.sha256) return {};
+    if (preset == "material-workflow") {
+        if (!workflowRead || action != "workflow-read") return {};
+        const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        used_.insert(action);
+        reads_.insert(action, {metadata.id, action, ticket});
+        return ticket;
+    }
     for (const auto& entry : calls_) {
         const auto call = entry.toObject();
         const auto wire = call.value("id").toString();

@@ -180,6 +180,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                     return self->commit(*db);
                 }
                 if (input.presetId == "skill-routing" || input.presetId == "delegated-review" ||
+                    input.presetId == "material-workflow" ||
                     isSkillPreset(input.presetId)) return self->commit(*db);
                 const auto eligible = self->history(*db);
                 if (automatic && eligible && self->context.turns.size() - self->context.covered >= 2)
@@ -330,7 +331,9 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
         return invalid(tr("请确认当前模型和端点后重试。"));
     if (intent.agent && (!agent_ || !harness_ || intent.image))
         return invalid(tr("增强模式需要 Agent 和 Harness，图片仅支持直接问答。"));
-    if (!intent.presetId.isEmpty() && (!intent.agent || intent.search || intent.file || intent.document || intent.image ||
+    const bool attachment = intent.file.has_value() || intent.document.has_value();
+    if (!intent.presetId.isEmpty() && (!intent.agent || intent.search || intent.image ||
+        (attachment != (intent.presetId == "material-workflow")) ||
         (intent.presetId == "user-question" ? !questions_ : !offers(intent.presetId))))
         return invalid(tr("请重新选择可用的纯文本模式。"));
     if (intent.search && (!intent.agent || !snapshot_.searchAvailable || intent.file || intent.document || intent.image ||

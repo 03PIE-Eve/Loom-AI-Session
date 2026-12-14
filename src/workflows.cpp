@@ -1,5 +1,6 @@
 #include "session_service.hpp"
 #include "workflow_wire.hpp"
+#include <QDateTime>
 #include <algorithm>
 #include <stdexcept>
 
@@ -197,6 +198,12 @@ void SessionService::workflowUpdate(const std::shared_ptr<Run>& run, WorkflowRun
     if (run->finishing || !sameWorkflowIdentity(snapshot.identity, run->workflow->request.identity)) return;
     if (final) run->finishing = true;
     onDisk([this, run, snapshot, final](HistoryLane::Storage& db) {
+        if (run->workflow->schedule && snapshot.status != WorkflowStatus::Cancelled &&
+            snapshot.status != WorkflowStatus::Interrupted) {
+            const auto& record = *run->workflow;
+            if (!db->canExecuteWorkflow(snapshot.identity, {{record.provider, record.model, record.endpoint},
+                                        QDateTime::currentMSecsSinceEpoch()})) throw std::runtime_error("Template grant revoked");
+        }
         if (!db->saveWorkflowSnapshot(snapshot))
             throw std::runtime_error("Workflow checkpoint rejected");
         return [this, run, state = catalog_.read(*db), final] {
@@ -283,7 +290,8 @@ Task SessionService::generate(WorkflowStagePrompt prompt, pr::CancellationToken 
         if (!wire || caller.isCancellationRequested() || run->stop.token().isCancellationRequested())
             throw std::runtime_error("Invalid workflow prompt");
         const auto digest = workflowStageDigest(*wire);
-        const auto ticket = db->reserveWorkflowStage(prompt.identity, prompt.stageId, prompt.attempt, digest);
+        const auto ticket = db->reserveWorkflowStage(prompt.identity, prompt.stageId, prompt.attempt, digest,
+            HistoryWorkflowExecution{{"vllm", route.model, route.endpoint}, QDateTime::currentMSecsSinceEpoch()});
         if (!ticket) throw std::runtime_error("Cannot reserve workflow stage");
         wire->cancel = caller;
         return [this, run, prompt, caller, output, wire = *wire, ticket, digest, done, fail] {
@@ -309,7 +317,9 @@ Task SessionService::generate(WorkflowStagePrompt prompt, pr::CancellationToken 
                 if (!activeAgent(run) || caller.isCancellationRequested()) { done.reject(stageExpired()); return; }
                 onDisk([this, run, prompt, caller, output, verified, digest, done, usage = run->agent->usage](HistoryLane::Storage& db) {
                     if (run->stop.token().isCancellationRequested() || caller.isCancellationRequested() ||
-                        !db->finishWorkflowStage(prompt.identity, prompt.stageId, prompt.attempt, digest, *verified, usage))
+                        !db->finishWorkflowStage(prompt.identity, prompt.stageId, prompt.attempt, digest, *verified, usage,
+                            HistoryWorkflowExecution{{run->workflow->provider, run->workflow->model, run->workflow->endpoint},
+                                                     QDateTime::currentMSecsSinceEpoch()}))
                         throw std::runtime_error("Cannot commit workflow stage");
                     return [this, run, caller, verified, output, done] {
                         if (!activeAgent(run) || caller.isCancellationRequested()) done.reject(stageExpired());

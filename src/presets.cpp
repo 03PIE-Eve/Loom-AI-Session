@@ -49,6 +49,7 @@ QVector<AgentPreset> SessionService::presets() const
         for (const auto& item : catalog.presets()) {
             const auto& id = item.id;
             if (id == "analysis" || id == "plan" || id == "skill-routing" || id == "delegated-review" ||
+                (id == "material-workflow" && receipts_ && !materialTools().isEmpty()) ||
                 (isSkillPreset(id) && !isWorkspaceSearchSkillPreset(id))) supported.append(item);
         }
     });

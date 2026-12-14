@@ -71,7 +71,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
                                              report->report, report->model, report->status, report->error});
         }
         for (const auto& item : store.workflows(selection, owner->archived, owner->workspaceId)) {
-            if (!item.revoked && !item.schedule) state.workflows.workflows.append(item.snapshot);
+            if (!item.revoked) state.workflows.workflows.append(item.snapshot);
         }
         const auto record = store.userQuestion(selection, owner->archived, owner->workspaceId);
         if (record && !record->exchanges.isEmpty() && positions.contains(record->scope.runId) &&

@@ -107,7 +107,8 @@ void SessionService::onDisk(HistoryLane::Work work, HistoryLane::Error error)
 Task SessionService::openDirectory(QString directory, bool initial)
 {
     if (!QDir::isAbsolutePath(directory)) return invalid(tr("请选择绝对路径。"));
-    if (switching_ || admission_ || manual_ || rootChange_ || !runs_.isEmpty()) return invalid(tr("请等当前操作结束后再切换历史库。"));
+    if (switching_ || admission_ || manual_ || rootChange_ || scheduleClaims_ || !runs_.isEmpty())
+        return invalid(tr("请等当前操作结束后再切换历史库。"));
     if (!initial && location_.choiceFile.isEmpty()) return invalid(tr("当前实例已指定历史目录。"));
     pr::Promise<void> done;
     switching_ = true;

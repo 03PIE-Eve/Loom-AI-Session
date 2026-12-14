@@ -10,6 +10,8 @@
 #include <loom_ai/planning.hpp>
 #include <loom_ai/workflow_session.hpp>
 #include <loom_ai/title_session.hpp>
+#include <loom_ai/workflow_material.hpp>
+#include <loom_ai/action_receipts.hpp>
 #include <loom_ai/delegated_review.hpp>
 #include <loom_ai/workspace_files.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
@@ -25,7 +27,7 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::SessionDetailsPort, public ports::WorkflowSessionPort, public ports::WorkflowStageModelPort,
                              public ports::DelegatedReviewPort, public ports::TeamTextModelPort, public ports::TitleSessionPort,
                              public ports::GoalSessionPort, public ports::GoalModelPort, public ports::GoalControlModelPort,
-                             public ports::GoalWorkspaceSearchModelPort {
+                             public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -59,6 +61,11 @@ public:
     template<class Port> using Binding = std::optional<plugin_runtime::ServiceRef<Port>>;
     void questions(Binding<ports::UserQuestionPort>);
     void team(Binding<ports::TeamTextPort>);
+    void receipts(Binding<ports::ActionReceiptPort>);
+    plugin_runtime::Result<ports::WorkflowScope> scope(const QString&) const override;
+    plugin_runtime::Result<void> proposeRead(const QString&, const QString&) override;
+    ports::Task summarize(const QString&, const QString&, const QString&, ports::Delta,
+                          std::shared_ptr<ports::AgentReply>) override;
     void workflow(Binding<ports::WorkflowTemplatePort>);
     std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::GoalSessionSnapshot&)>) override;
     ports::Task command(ports::GoalCommand) override;
@@ -104,6 +111,7 @@ public:
 
 private:
     friend class Reminders;
+    friend class Schedules;
     using Observer = std::function<void(const ports::SessionSnapshot&)>;
     using SummaryObserver = std::function<void(const ports::SummarySnapshot&)>;
     struct ViewState : ports::SessionSnapshot {
@@ -136,6 +144,8 @@ private:
         std::optional<ports::TeamTextIdentity> team;
         std::optional<HistoryWorkflow> workflow;
         std::shared_ptr<GoalState> goal;
+        QString scheduleId;
+        std::function<bool()> scheduleValid;
         std::optional<ports::ModelRoute> titleRoute;
         plugin_runtime::CancellationToken titlePermission;
         QSet<QString> requestedStages;
@@ -220,6 +230,7 @@ private:
     QTimer retirementCheck_;
     QTimer presetCheck_;
     bool switching_ = false, stopping_ = false, closing_ = false;
+    int scheduleClaims_ = 0;
     bool autoTitle_ = false;
     plugin_runtime::CancellationSource titlePermission_;
     int pending_ = 0;
@@ -235,6 +246,7 @@ private:
     Binding<ports::UserQuestionPort> questions_;
     Binding<ports::TeamTextPort> team_;
     Binding<ports::WorkflowTemplatePort> workflows_;
+    Binding<ports::ActionReceiptPort> receipts_;
     Channel<ports::SessionDetailsSnapshot> details_;
     Channel<ports::WorkflowSessionSnapshot> workflowView_;
     Channel<ports::GoalSessionSnapshot> goalView_;
