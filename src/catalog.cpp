@@ -59,6 +59,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
     }
     if (const auto owner = store.conversation(selection)) {
         state.archived = owner->archived;
+        state.review = store.planReview(selection, owner->archived, owner->workspaceId);
         auto& info = state.details;
         const auto stats = store.statistics(selection);
         info.tasks = stats.tasks;

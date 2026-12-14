@@ -9,6 +9,7 @@
 #include <loom_ai/agent_context.hpp>
 #include <loom_ai/material_source.hpp>
 #include <loom_ai/planning.hpp>
+#include <loom_ai/plan_review_session.hpp>
 #include <loom_ai/read_artifact_session.hpp>
 #include <loom_ai/workflow_session.hpp>
 #include <loom_ai/title_session.hpp>
@@ -31,7 +32,7 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::GoalSessionPort, public ports::GoalModelPort, public ports::GoalControlModelPort,
                              public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort,
                              public ports::AgentContextPort, public ports::ReadArtifactSessionPort,
-                             public ports::WorkspaceReadArtifactAuthorizationPort {
+                             public ports::WorkspaceReadArtifactAuthorizationPort, public ports::PlanReviewSessionPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -66,6 +67,9 @@ public:
     ports::Task generate(ports::UserQuestionScope, ports::ModelStep, ports::Delta, std::shared_ptr<ports::ModelReply>) override;
     std::shared_ptr<AgentScope> searchScope(const QString&) const;
     template<class Port> using Binding = std::optional<plugin_runtime::ServiceRef<Port>>;
+    void bindPlanReviews(Binding<ports::PlanReviewPort>);
+    ports::PlanReviewSnapshot planReview() const override;
+    ports::Task decidePlan(ports::PlanReviewScope, ports::PlanReviewDecision) override;
     void bindReadArtifacts(Binding<ports::WorkspaceReadArtifactPort>);
     ports::ReadArtifactSnapshot readArtifacts() const override;
     ports::Task approveAndRetain(QString, QString) override;
@@ -138,6 +142,7 @@ private:
         ports::SessionDetailsSnapshot details;
         ports::WorkflowSessionSnapshot workflows;
         std::optional<HistoryGoal> goal;
+        std::optional<HistoryPlanReview> review;
     };
     template<class State> struct Channel {
         using Callback = std::function<void(const State&)>;
@@ -160,6 +165,9 @@ private:
         QStringList references;
         std::shared_ptr<AgentScope> agent;
         std::shared_ptr<Question> question;
+        std::optional<ports::PlanReviewScope> reviewScope;
+        QByteArray plannedDigest;
+        plugin_runtime::CancellationToken reviewLifetime;
         std::optional<ports::TeamTextIdentity> team;
         std::optional<HistoryWorkflow> workflow;
         std::shared_ptr<GoalState> goal;
@@ -211,6 +219,8 @@ private:
     QVector<ports::ToolDescription> materialTools() const;
     bool activeAgent(const std::shared_ptr<Run>&) const;
     void startAgent(const std::shared_ptr<Run>&, ports::GatewayRequest);
+    void prepareReviewedPlan(const std::shared_ptr<Run>&);
+    bool reviewAvailable() const;
     std::optional<ports::GatewayRequest> composeAgentStep(const std::shared_ptr<Run>&, ports::ModelStep&, int, int&) const;
     ports::Task dispatchAgentStep(const std::shared_ptr<Run>&, ports::ModelStep, ports::GatewayRequest,
                                   plugin_runtime::CancellationToken, ports::Delta, std::shared_ptr<ports::ModelReply>);
@@ -287,6 +297,10 @@ private:
     std::optional<ports::WorkspaceReadArtifactKey> openPermission_;
     plugin_runtime::CancellationSource readLifetime_;
     Binding<ports::UserQuestionPort> questions_;
+    Binding<ports::PlanReviewPort> reviews_;
+    std::optional<HistoryPlanReview> reviewRecord_;
+    QString reviewDecision_;
+    plugin_runtime::CancellationSource reviewLifetime_;
     Binding<ports::TeamTextPort> team_;
     Binding<ports::WorkflowTemplatePort> workflows_;
     Binding<ports::ActionReceiptPort> receipts_;
