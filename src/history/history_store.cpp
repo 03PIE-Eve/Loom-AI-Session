@@ -2277,8 +2277,15 @@ QByteArray contextCompactionInputDigest(const HistorySubmission& input)
 
 std::optional<HistoryAdmission> HistoryStore::priorSubmission(const HistorySubmission& input) const
 {
-    if (input.conversationId.isEmpty()) return std::nullopt;
-    return previousAdmission(database_->handle, input.conversationId, input.requestKey, fingerprint(input));
+    auto conversation = input.conversationId;
+    if (conversation.isEmpty()) {
+        Statement first(database_->handle, "SELECT conversation,initial_workspace FROM first_submissions WHERE request_key=?");
+        first.bind(1, input.requestKey);
+        if (!first.next()) return {};
+        require(first.string(1) == input.workspaceId, "Request key already used in a different workspace");
+        conversation = first.string(0);
+    }
+    return previousAdmission(database_->handle, conversation, input.requestKey, fingerprint(input));
 }
 
 HistoryAdmission HistoryStore::submit(const HistorySubmission& input, const std::optional<HistorySummaryUpdate>& summary,

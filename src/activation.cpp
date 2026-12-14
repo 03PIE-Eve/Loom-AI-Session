@@ -49,6 +49,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!meter.hasValue()) return pr::failedTask(meter.error());
         auto summary = context.provide<SessionSummaryPort>({sessionSummaryKey}, session);
         if (!summary.hasValue()) return pr::failedTask(summary.error());
+        auto automatic = context.provide<AutoCompactionSessionPort>({autoCompactionSessionKey}, session);
+        if (!automatic.hasValue()) return pr::failedTask(automatic.error());
         auto model = context.provide<ModelPort>({modelKey}, session);
         if (!model.hasValue()) return pr::failedTask(model.error());
         auto source = context.provide<MaterialSourcePort>({materialSourceKey}, session);
@@ -146,6 +148,9 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!harness.hasValue()) return pr::failedTask(harness.error());
         const auto strategy = bindOptional<CompactionPort>(context, compactionKey, session, &SessionService::strategy);
         if (!strategy.hasValue()) return pr::failedTask(strategy.error());
+        const auto measured = bindOptional<MeasuredCompactionPort>(context, measuredCompactionKey,
+                                                                    session, &SessionService::measuredStrategy);
+        if (!measured.hasValue()) return pr::failedTask(measured.error());
         const auto files = bindOptional<WorkspaceFilesPort>(context, workspaceFilesKey, session, &SessionService::files);
         if (!files.hasValue()) return pr::failedTask(files.error());
         return effect.value().ready();
@@ -157,6 +162,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<SessionDetailsPort>({sessionDetailsKey}), pr::ServiceOutput::of<WorkflowSessionPort>({workflowSessionKey}),
         pr::ServiceOutput::of<HistorySearchSessionPort>({historySearchSessionKey}),
         pr::ServiceOutput::of<RetrySessionPort>({retrySessionKey}),
+        pr::ServiceOutput::of<AutoCompactionSessionPort>({autoCompactionSessionKey}),
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
         pr::ServiceOutput::of<WorkflowMaterialPort>({workflowMaterialKey}),

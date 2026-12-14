@@ -65,10 +65,17 @@ Task SessionService::changeRoot(SessionCommand command)
 
 void SessionService::strategy(std::optional<pr::ServiceRef<CompactionPort>> ref)
 {
-    if (preparingSummary_ && admission_) admission_->requestCancel();
+    if (admittingAutomatic_ && admission_) admission_->requestCancel();
     invalidatePreview();
     strategy_ = std::move(ref);
     summaries_.available = strategy_.has_value();
+    publishSummary();
+}
+
+void SessionService::measuredStrategy(Binding<MeasuredCompactionPort> ref)
+{
+    if (admittingAutomatic_ && admission_) admission_->requestCancel();
+    measured_ = std::move(ref);
     publishSummary();
 }
 
