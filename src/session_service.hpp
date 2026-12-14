@@ -1,0 +1,83 @@
+#pragma once
+
+#include "history_lane.hpp"
+#include "history_location.hpp"
+#include <loom_ai/compaction.hpp>
+#include <loom_ai/workspace_files.hpp>
+#include <plugin_runtime/qt/scheduler.hpp>
+#include <QHash>
+#include <QTimer>
+
+namespace loom_ai {
+
+class SessionService final : public QObject, public ports::SessionPort, public ports::SessionSummaryPort {
+public:
+    SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
+    plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
+    plugin_runtime::Task<void> stop();
+    std::unique_ptr<ports::SessionSubscription> subscribe(
+        std::function<void(const ports::SessionSnapshot&)>) override;
+    plugin_runtime::Task<void> command(ports::SessionCommand) override;
+    plugin_runtime::Task<void> submit(ports::SubmitIntent) override;
+    plugin_runtime::Task<void> cancel(QString runId) override;
+    void strategy(std::optional<plugin_runtime::ServiceRef<ports::CompactionPort>>);
+    void files(std::optional<plugin_runtime::ServiceRef<ports::WorkspaceFilesPort>>);
+    std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::SummarySnapshot&)>) override;
+    plugin_runtime::Task<void> preview(QString, QString, ports::ModelRoute) override;
+    plugin_runtime::Task<void> apply(QString, QString) override;
+    plugin_runtime::Task<void> restore(QString) override;
+    plugin_runtime::Task<void> cancelPreview(QString) override;
+
+private:
+    using Observer = std::function<void(const ports::SessionSnapshot&)>;
+    using SummaryObserver = std::function<void(const ports::SummarySnapshot&)>;
+    struct ViewState : ports::SessionSnapshot { QString active; };
+    struct Run;
+    struct Catalog {
+        QString directory, selection, filter, pendingWorkspace;
+        ViewState read(HistoryStore&) const;
+        void apply(HistoryStore&, const ports::SessionCommand&);
+    };
+
+    void publish();
+    void replace(ViewState);
+    bool authorized(const ports::ModelRoute&) const;
+    void publishSummary();
+    void invalidatePreview();
+    plugin_runtime::Task<void> writeSummary(std::optional<HistorySummary>);
+    plugin_runtime::Task<void> changeRoot(ports::SessionCommand);
+    void dispatch(const std::shared_ptr<Run>&, ports::GatewayRequest);
+    void settle(const std::shared_ptr<Run>&, HistoryOutcome, QString, ModelUsage = {});
+    void closeWhenIdle();
+    bool retiring() const;
+    plugin_runtime::Task<void> openDirectory(QString path, bool initial);
+    void onDisk(HistoryLane::Work, HistoryLane::Error);
+
+    // This state and the SQLite connection are used exclusively by HistoryLane.
+    Catalog catalog_;
+    HistoryLane lane_;
+    const HistoryLocation location_;
+    const QString profile_;
+
+    plugin_runtime::ServiceRef<ports::GatewayPort> gateway_;
+    std::shared_ptr<plugin_runtime::qt::QtScheduler> scheduler_;
+    plugin_runtime::CancellationToken lifetime_;
+    plugin_runtime::Promise<void> closed_;
+    QTimer retirementCheck_;
+    bool switching_ = false, stopping_ = false, closing_ = false;
+    int pending_ = 0, admissions_ = 0;
+    ports::SessionSnapshot snapshot_;
+    QVector<std::weak_ptr<Observer>> observers_;
+    QHash<QString, std::shared_ptr<Run>> runs_;
+    std::optional<plugin_runtime::ServiceRef<ports::CompactionPort>> strategy_;
+    std::optional<plugin_runtime::ServiceRef<ports::WorkspaceFilesPort>> files_;
+    ports::SummarySnapshot summaries_;
+    QVector<std::weak_ptr<SummaryObserver>> summaryObservers_;
+    std::optional<HistorySummary> candidate_;
+    ports::ModelRoute candidateRoute_;
+    std::shared_ptr<plugin_runtime::CancellationSource> manual_, rootChange_;
+    quint64 summaryRevision_ = 0;
+};
+
+plugin_runtime::Task<void> activateSession(plugin_runtime::Context, HistoryLocation, QString profile);
+}

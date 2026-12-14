@@ -1,0 +1,2 @@
+third_party/sqlite/sqlite3.c -text -diff
+third_party/sqlite/sqlite3.h -text -diff
