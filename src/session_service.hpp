@@ -10,6 +10,7 @@
 #include <loom_ai/material_source.hpp>
 #include <loom_ai/planning.hpp>
 #include <loom_ai/plan_review_session.hpp>
+#include <loom_ai/history_search_session.hpp>
 #include <loom_ai/read_artifact_session.hpp>
 #include <loom_ai/workflow_session.hpp>
 #include <loom_ai/title_session.hpp>
@@ -32,7 +33,8 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::GoalSessionPort, public ports::GoalModelPort, public ports::GoalControlModelPort,
                              public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort,
                              public ports::AgentContextPort, public ports::ReadArtifactSessionPort,
-                             public ports::WorkspaceReadArtifactAuthorizationPort, public ports::PlanReviewSessionPort {
+                             public ports::WorkspaceReadArtifactAuthorizationPort, public ports::PlanReviewSessionPort,
+                             public ports::HistorySearchSessionPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -42,6 +44,9 @@ public:
     std::unique_ptr<ports::SessionSubscription> subscribe(
         std::function<void(const ports::SessionSnapshot&)>) override;
     plugin_runtime::Task<void> command(ports::SessionCommand) override;
+    ports::Task search(ports::HistoryQuery, plugin_runtime::CancellationToken, std::shared_ptr<ports::HistoryResults>) override;
+    ports::Task openHit(QString historyId, QString resultId, int index) override;
+    ports::Task releaseIndex() override;
     plugin_runtime::Task<void> submit(ports::SubmitIntent) override;
     plugin_runtime::Task<void> cancel(QString runId) override;
     plugin_runtime::Task<void> answer(QString runId, QString actionId, bool allow) override;
@@ -185,6 +190,13 @@ private:
         bool finishing = false;
     };
     struct Admission;
+    struct SearchPage {
+        QString id;
+        ports::HistoryQuery query;
+        QVector<HistorySearchHit> hits;
+        plugin_runtime::CancellationToken caller;
+    };
+    void invalidateSearch();
     struct ReadGrant {
         QString sessionId;
         HistoryWorkspaceReadReference reference;
@@ -279,6 +291,8 @@ private:
     int scheduleClaims_ = 0;
     bool autoTitle_ = false;
     plugin_runtime::CancellationSource titlePermission_;
+    plugin_runtime::CancellationSource searchLifetime_;
+    std::optional<SearchPage> searchPage_;
     int pending_ = 0;
     std::shared_ptr<plugin_runtime::CancellationSource> admission_;
     bool preparingSummary_ = false, reading_ = false;

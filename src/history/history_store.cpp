@@ -2082,6 +2082,20 @@ void HistoryStore::releaseSearchIndex()
     database_->searchIndexFailed = false;
 }
 
+bool HistoryStore::matchesSearchHit(const HistorySearchHit& hit, const QString& literal, bool archived) const
+{
+    // Project just the original public message. Newer hits may have changed its rank.
+    const auto sql = QByteArray(searchProjection) + searchScope + " AND c.id=?3 AND r.id=?4";
+    Statement row(database_->handle, sql.constData());
+    row.bind(1, qint64(archived));
+    row.bind(2, hit.workspaceId);
+    row.bind(3, hit.conversationId);
+    row.bind(4, hit.runId);
+    const auto needle = literal.simplified();
+    if (needle.isEmpty() || hit.snippet.isEmpty() || !row.next() || row.string(1) != hit.title) return false;
+    return matchSnippet(row.string(hit.kind == HistorySearchKind::Prompt ? 4 : 5), needle) == hit.snippet;
+}
+
 void HistoryStore::renameConversation(const QString& id, const QString& title)
 {
     const auto trimmed = title.trimmed();

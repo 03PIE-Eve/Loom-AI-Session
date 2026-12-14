@@ -422,6 +422,7 @@ public:
                                                       std::optional<QString> workspace = {},
                                                       const std::function<bool()>& cancelled = {});
     void releaseSearchIndex();
+    bool matchesSearchHit(const HistorySearchHit&, const QString& literal, bool archived) const;
     void renameConversation(const QString& id, const QString& title);
     void setPinned(const QString& id, bool pinned);
     void setArchived(const QString& id, bool archived);
