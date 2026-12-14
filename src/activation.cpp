@@ -59,6 +59,22 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!details.hasValue()) return pr::failedTask(details.error());
         auto titles = context.provide<TitleSessionPort>({titleSessionKey}, session);
         if (!titles.hasValue()) return pr::failedTask(titles.error());
+        auto goals = context.provide<GoalSessionPort>({goalSessionKey}, session);
+        if (!goals.hasValue()) return pr::failedTask(goals.error());
+        auto simpleGoal = context.provide<GoalModelPort>({goalModelKey}, session);
+        if (!simpleGoal.hasValue()) return pr::failedTask(simpleGoal.error());
+        auto controlGoal = context.provide<GoalControlModelPort>({goalControlModelKey}, session);
+        if (!controlGoal.hasValue()) return pr::failedTask(controlGoal.error());
+        auto searchGoal = context.provide<GoalWorkspaceSearchModelPort>({goalWorkspaceSearchModelKey}, session);
+        if (!searchGoal.hasValue()) return pr::failedTask(searchGoal.error());
+        auto basic = bindOptional<GoalRoundPort>(context, goalRoundKey, session, &SessionService::bindGoals<GoalRoundPort>);
+        if (!basic.hasValue()) return pr::failedTask(basic.error());
+        auto control = bindOptional<GoalControlRoundPort>(context, goalControlRoundKey, session,
+                                                        &SessionService::bindGoals<GoalControlRoundPort>);
+        if (!control.hasValue()) return pr::failedTask(control.error());
+        auto scoped = bindOptional<GoalWorkspaceSearchRoundPort>(context, goalWorkspaceSearchRoundKey, session,
+                                                               &SessionService::bindGoals<GoalWorkspaceSearchRoundPort>);
+        if (!scoped.hasValue()) return pr::failedTask(scoped.error());
         auto workflow = context.provide<WorkflowSessionPort>({workflowSessionKey}, session);
         if (!workflow.hasValue()) return pr::failedTask(workflow.error());
         auto stages = context.provide<WorkflowStageModelPort>({workflowStageModelKey}, session);
@@ -115,6 +131,9 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
         pr::ServiceOutput::of<TitleSessionPort>({titleSessionKey}),
+        pr::ServiceOutput::of<GoalSessionPort>({goalSessionKey}), pr::ServiceOutput::of<GoalModelPort>({goalModelKey}),
+        pr::ServiceOutput::of<GoalControlModelPort>({goalControlModelKey}),
+        pr::ServiceOutput::of<GoalWorkspaceSearchModelPort>({goalWorkspaceSearchModelKey}),
         pr::ServiceOutput::of<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey})});

@@ -60,6 +60,7 @@ bool live(const SessionService::Binding<Port>& service)
 
 void SessionService::searchChanged()
 {
+    goalsChanged();
     if (!files_ || !searchService<AgentPresetPort>() || !searchService<WorkspaceSearchToolPort>()) {
         if (admission_ && admittingSearch_) admission_->requestCancel();
     }
@@ -73,6 +74,7 @@ std::shared_ptr<AgentScope> SessionService::searchScope(const QString& id) const
 {
     const auto run = runs_.value(id);
     if (!activeAgent(run) || run->agent->calling || !run->agent->search || !run->agent->search->current()) return {};
+    if (run->goal && (!run->goal->invocation || !goalActive(run))) return {};
     return run->agent;
 }
 

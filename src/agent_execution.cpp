@@ -40,6 +40,7 @@ void SessionService::enhancedChanged()
         for (const auto& run : runs_) if (run->agent) run->stop.requestCancel();
     }
     workflow(workflows_);
+    goalsChanged();
     refreshPresets();
     publish();
 }
@@ -111,7 +112,7 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
 Task SessionService::generate(ModelStep step, Delta delta, std::shared_ptr<ModelReply> output)
 {
     const auto run = runs_.value(step.runId);
-    if (!output || !activeAgent(run))
+    if (!output || !activeAgent(run) || run->goal)
         return denied(tr("模型输入与本次运行或已批准的工具结果不符。"));
     auto& scope = *run->agent;
     if (!scope.search && !scope.preset.isEmpty() && scope.preset != "analysis")
@@ -240,6 +241,7 @@ Task SessionService::answer(QString id, QString action, bool allow)
         run->stop.requestCancel();
         return denied(tr("审批范围或模型设置已变更。"));
     }
+    if (run->goal) return approveGoalSearch(run, allow);
     const auto summary = run->pendingSummary;
     run->pendingAction.clear();
     run->pendingSummary.clear();

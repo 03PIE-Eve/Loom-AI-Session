@@ -26,6 +26,7 @@ struct AgentScope {
     ports::WorkspaceSearchScope directory;
     bool calling = false;
     const QJsonArray& issuedCalls() const { return calls_; }
+    void issueGoalSearch(QJsonArray calls) { calls_ = std::move(calls); }
     bool followup() const { return !calls_.isEmpty(); }
 
     bool accepts(const ports::ModelStep&) const;

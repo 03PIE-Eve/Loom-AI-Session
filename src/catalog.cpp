@@ -29,6 +29,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
     }
     state.selectedId = selection;
     if (selection.isEmpty()) return state;
+    state.goal = store.goal(selection);
     if (const auto summary = store.activeSummary(selection)) state.active = summary->text;
     QHash<QString, int> positions;
     for (const auto& record : store.turns(selection)) {

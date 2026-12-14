@@ -39,6 +39,7 @@ void SessionService::Channel<State>::publish(State next)
 
 template struct SessionService::Channel<SessionDetailsSnapshot>;
 template struct SessionService::Channel<WorkflowSessionSnapshot>;
+template struct SessionService::Channel<GoalSessionSnapshot>;
 
 std::unique_ptr<SessionSubscription> SessionService::watch(std::function<void(const SessionDetailsSnapshot&)> callback)
 {

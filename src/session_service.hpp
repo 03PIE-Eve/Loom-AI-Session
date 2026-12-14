@@ -3,6 +3,7 @@
 #include "history_lane.hpp"
 #include "history_location.hpp"
 #include "agent_scope.hpp"
+#include "goal_state.hpp"
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/agent_presets.hpp>
 #include <loom_ai/material_source.hpp>
@@ -22,7 +23,9 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::ModelPort, public ports::MaterialSourcePort, public ports::PlanningPort,
                              public ports::SkillModelPort, public ports::SkillRoutingPort, public ports::UserQuestionModelPort,
                              public ports::SessionDetailsPort, public ports::WorkflowSessionPort, public ports::WorkflowStageModelPort,
-                             public ports::DelegatedReviewPort, public ports::TeamTextModelPort, public ports::TitleSessionPort {
+                             public ports::DelegatedReviewPort, public ports::TeamTextModelPort, public ports::TitleSessionPort,
+                             public ports::GoalSessionPort, public ports::GoalModelPort, public ports::GoalControlModelPort,
+                             public ports::GoalWorkspaceSearchModelPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -57,6 +60,22 @@ public:
     void questions(Binding<ports::UserQuestionPort>);
     void team(Binding<ports::TeamTextPort>);
     void workflow(Binding<ports::WorkflowTemplatePort>);
+    std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::GoalSessionSnapshot&)>) override;
+    ports::Task command(ports::GoalCommand) override;
+    ports::Task evaluate(ports::GoalRoundId, plugin_runtime::CancellationToken, std::shared_ptr<ports::GoalRoundReply>) override;
+    ports::Task generate(ports::GoalControlStep, plugin_runtime::CancellationToken,
+                         std::shared_ptr<ports::GoalControlStepReply>) override;
+    ports::Task generate(ports::GoalWorkspaceSearchStep, plugin_runtime::CancellationToken,
+                         std::shared_ptr<ports::GoalWorkspaceSearchStepReply>) override;
+    ports::Task invokeTool(ports::GoalControlCall, plugin_runtime::CancellationToken,
+                           std::shared_ptr<ports::GoalControlReceipt>) override;
+    ports::Task search(ports::GoalWorkspaceSearchInvocation, plugin_runtime::CancellationToken,
+                       std::shared_ptr<ports::GoalWorkspaceSearchReceipt>) override;
+    template<class Port> void bindGoals(Binding<Port> value)
+    {
+        std::get<Binding<Port>>(goalServices_) = std::move(value);
+        goalsChanged();
+    }
     std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::SessionDetailsSnapshot&)>) override;
     std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::WorkflowSessionSnapshot&)>) override;
     ports::Task diagnostics(QString, std::shared_ptr<ports::SessionDiagnostic>) override;
@@ -90,6 +109,7 @@ private:
         QString active;
         ports::SessionDetailsSnapshot details;
         ports::WorkflowSessionSnapshot workflows;
+        std::optional<HistoryGoal> goal;
     };
     template<class State> struct Channel {
         using Callback = std::function<void(const State&)>;
@@ -114,6 +134,7 @@ private:
         std::shared_ptr<Question> question;
         std::optional<ports::TeamTextIdentity> team;
         std::optional<HistoryWorkflow> workflow;
+        std::shared_ptr<GoalState> goal;
         std::optional<ports::ModelRoute> titleRoute;
         plugin_runtime::CancellationToken titlePermission;
         QSet<QString> requestedStages;
@@ -167,6 +188,17 @@ private:
     void workflowUpdate(const std::shared_ptr<Run>&, ports::WorkflowRunSnapshot, bool final);
     void workflowFailure(const std::shared_ptr<Run>&, QString);
     void refreshTemplates(ports::WorkflowSessionSnapshot&) const;
+    template<class Port> const Binding<Port>& goalService() const { return std::get<Binding<Port>>(goalServices_); }
+    void goalsChanged();
+    void publishGoal();
+    bool goalActive(const std::shared_ptr<Run>&) const;
+    QString goalSearchGeneration() const;
+    void beginGoal(std::shared_ptr<GoalState>, ViewState);
+    void finishGoal(const std::shared_ptr<Run>&, HistoryOutcome);
+    ports::Task checkGoal(const std::shared_ptr<Run>&, plugin_runtime::CancellationToken, std::function<ports::Task()>);
+    ports::Task goalStep(ports::GoalWorkspaceSearchStep, plugin_runtime::CancellationToken,
+                         std::shared_ptr<ports::GoalWorkspaceSearchStepReply>, std::shared_ptr<ports::GoalControlStepReply>);
+    ports::Task approveGoalSearch(const std::shared_ptr<Run>&, bool);
     std::optional<ports::WorkspaceSearchArtifact> artifact(const ports::WorkspaceSearchArtifactKey&) const;
     void settle(const std::shared_ptr<Run>&, HistoryOutcome, QString, ModelUsage = {});
     void closeWhenIdle();
@@ -204,6 +236,10 @@ private:
     Binding<ports::WorkflowTemplatePort> workflows_;
     Channel<ports::SessionDetailsSnapshot> details_;
     Channel<ports::WorkflowSessionSnapshot> workflowView_;
+    Channel<ports::GoalSessionSnapshot> goalView_;
+    std::optional<HistoryGoal> goal_;
+    std::tuple<Binding<ports::GoalRoundPort>, Binding<ports::GoalControlRoundPort>,
+               Binding<ports::GoalWorkspaceSearchRoundPort>> goalServices_;
     ports::SessionSnapshot snapshot_;
     QVector<std::weak_ptr<Observer>> observers_;
     QHash<QString, std::shared_ptr<Run>> runs_;

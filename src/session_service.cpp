@@ -66,6 +66,7 @@ Task SessionService::stop()
         summaryObservers_.clear();
         details_.observers.clear();
         workflowView_.observers.clear();
+        goalView_.observers.clear();
         titlePermission_.requestCancel();
         invalidatePreview();
         if (admission_) admission_->requestCancel();
@@ -191,6 +192,7 @@ void SessionService::replace(ViewState state)
             }
         }
     }
+    goal_ = state.goal;
     snapshot_ = std::move(state);
     publish();
     publishSummary();
@@ -198,6 +200,7 @@ void SessionService::replace(ViewState state)
         refreshTemplates(state.workflows);
         details_.publish(std::move(state.details));
         workflowView_.publish(std::move(state.workflows));
+        publishGoal();
     }
 }
 
@@ -207,6 +210,10 @@ Task SessionService::command(SessionCommand command)
     if (admission_ && command.action != SessionAction::Search) return invalid(tr("正在准备本轮上下文。"));
     if (command.action == SessionAction::OpenHistory) return openDirectory(command.value, false);
     for (const auto& run : runs_) {
+        if (run->goal && ((command.sessionId == run->admission.conversationId &&
+            (command.action == SessionAction::Archive || command.action == SessionAction::Move)) ||
+            (command.action == SessionAction::RemoveWorkspace &&
+             command.sessionId == run->goal->admitted.controlScope.workspaceId))) run->stop.requestCancel();
         if (!run->agent || !run->agent->search) continue;
         const bool root = command.action == SessionAction::SetWorkspaceRoot || command.action == SessionAction::RemoveWorkspace;
         const bool conversation = command.action == SessionAction::Move || command.action == SessionAction::Archive;
@@ -294,6 +301,10 @@ Task SessionService::cancel(QString runId)
     }
     if (!run || run->finishing || retiring()) return invalid(tr("此运行已经结束。"));
     if (run->workflow) return cancel(run->workflow->request.identity);
+    if (run->goal) {
+        run->stop.requestCancel();
+        return pr::completedTask();
+    }
     run->userCancelled = true;
     if (!run->stop.requestCancel()) return pr::completedTask();
     pr::Promise<void> done;
