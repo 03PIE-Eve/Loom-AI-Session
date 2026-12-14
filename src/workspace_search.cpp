@@ -135,7 +135,9 @@ bool SessionService::searchTools(ModelStep& step, GatewayRequest& request, Agent
             request.tools.append(workspaceQueryToolDescription(kind, tool.generation));
         }
     }
-    return scope.search->beginModelCall(request.tools, scope.followup());
+    // Measurement may probe several historical cuts. Only actual generation
+    // transitions the authorization state to an in-flight model call.
+    return scope.search->canBeginModelCall(request.tools, scope.followup());
 }
 
 std::optional<WorkspaceSearchArtifact> SessionService::artifact(const WorkspaceSearchArtifactKey& key) const

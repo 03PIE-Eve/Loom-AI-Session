@@ -43,6 +43,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!effect.hasValue()) return pr::failedTask(effect.error());
         auto provided = context.provide<SessionPort>({sessionKey}, session);
         if (!provided.hasValue()) return pr::failedTask(provided.error());
+        auto meter = context.provide<AgentContextPort>({agentContextKey}, session);
+        if (!meter.hasValue()) return pr::failedTask(meter.error());
         auto summary = context.provide<SessionSummaryPort>({sessionSummaryKey}, session);
         if (!summary.hasValue()) return pr::failedTask(summary.error());
         auto model = context.provide<ModelPort>({modelKey}, session);
@@ -141,6 +143,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
         pr::ServiceOutput::of<WorkflowMaterialPort>({workflowMaterialKey}),
+        pr::ServiceOutput::of<AgentContextPort>({agentContextKey}),
         pr::ServiceOutput::of<TitleSessionPort>({titleSessionKey}),
         pr::ServiceOutput::of<GoalSessionPort>({goalSessionKey}), pr::ServiceOutput::of<GoalModelPort>({goalModelKey}),
         pr::ServiceOutput::of<GoalControlModelPort>({goalControlModelKey}),

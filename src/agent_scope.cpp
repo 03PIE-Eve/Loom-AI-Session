@@ -1,6 +1,6 @@
 #include "agent_scope.hpp"
+#include "tool_arguments.hpp"
 #include <QCryptographicHash>
-#include <QJsonDocument>
 #include <QTextCodec>
 #include <QUuid>
 #include <algorithm>
@@ -13,9 +13,8 @@ namespace {
 QString materialId(const QJsonObject& call)
 {
     const auto function = call.value("function").toObject();
-    const auto args = QJsonDocument::fromJson(function.value("arguments").toString().toUtf8()).object();
-    return call.value("type") == "function" && function.value("name") == "read_material" && args.size() == 1
-        ? args.value("materialId").toString() : QString();
+    if (call.value("type") != "function" || function.value("name") != "read_material") return {};
+    return singleToolArgument(function.value("arguments").toString(), "materialId", 256);
 }
 
 bool matches(const QStringList& ids, const QSet<QString>& expected)
@@ -31,6 +30,14 @@ bool matches(const Material& snapshot, const QString& text)
 }
 }
 
+bool sameTools(const QVector<ToolDescription>& expected, const QVector<ToolDescription>& offered)
+{
+    return expected.size() == offered.size() &&
+           std::equal(expected.cbegin(), expected.cend(), offered.cbegin(), [](const auto& a, const auto& b) {
+               return a.name == b.name && a.generation == b.generation && a.function == b.function;
+           });
+}
+
 const Material* AgentScope::material(const QString& id) const
 {
     for (const auto& item : materials) if (!id.isEmpty() && item.id == id) return &item;
@@ -39,15 +46,11 @@ const Material* AgentScope::material(const QString& id) const
 
 bool AgentScope::accepts(const ModelStep& step) const
 {
-    if (calling || completed_ || step.cancel.isCancellationRequested() || (!search && step.tools.size() != tools.size()) ||
+    if (calling || completed_ || step.cancel.isCancellationRequested() ||
         step.continuation.size() != prefix_.size() + calls_.size()) return false;
-    if (search && !search->canBeginModelCall(step.tools, followup())) return false;
-    for (int i = 0; i < tools.size(); ++i) {
-        const auto& frozen = tools[i];
-        const auto& current = step.tools[i];
-        if (current.name != frozen.name || current.function != frozen.function ||
-            current.generation != frozen.generation) return false;
-    }
+    if (search) {
+        if (!tools.isEmpty() || !search->canBeginModelCall(step.tools, followup())) return false;
+    } else if (!sameTools(tools, step.tools)) return false;
     for (int i = 0; i < prefix_.size(); ++i)
         if (step.continuation.at(i) != prefix_.at(i)) return false;
     auto refs = references_;
@@ -91,10 +94,12 @@ bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 i
     for (const auto& entry : reply.toolCalls) {
         const auto call = entry.toObject();
         const auto wire = call.value("id").toString();
-        if (wire.isEmpty() || wires.contains(wire) || (!search && (tools.isEmpty() || !material(materialId(call))))) return false;
+        if (wire.trimmed().isEmpty() || !wire.isValidUtf16() || wire.contains(QChar::Null) || wires.contains(wire) ||
+            issued_.contains(wire) || (!search && (tools.isEmpty() || !material(materialId(call))))) return false;
         wires.insert(wire);
     }
     if (!meter(inputTokens, outputTokens)) return false;
+    issued_.unite(wires);
     reads_.clear();
     reserved_.clear();
     checked_.clear();

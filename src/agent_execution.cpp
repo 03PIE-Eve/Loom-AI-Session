@@ -1,6 +1,5 @@
 #include "session_service.hpp"
 #include <QDateTime>
-#include <algorithm>
 #include <stdexcept>
 
 namespace loom_ai {
@@ -13,13 +12,6 @@ Task denied(const QString& reason)
     return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, reason.toStdString()));
 }
 
-bool sameTools(const QVector<ToolDescription>& expected, const QVector<ToolDescription>& offered)
-{
-    return expected.size() == offered.size() &&
-           std::equal(expected.cbegin(), expected.cend(), offered.cbegin(), [](const auto& a, const auto& b) {
-               return a.name == b.name && a.generation == b.generation && a.function == b.function;
-           });
-}
 }
 
 void SessionService::agent(std::optional<pr::ServiceRef<AgentPort>> port)
@@ -114,35 +106,36 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
 Task SessionService::generate(ModelStep step, Delta delta, std::shared_ptr<ModelReply> output)
 {
     const auto run = runs_.value(step.runId);
-    if (!output || !activeAgent(run) || run->goal)
+    if (!output || !activeAgent(run) || run->agent->measured)
         return denied(tr("模型输入与本次运行或已批准的工具结果不符。"));
+    int available = 0;
+    auto request = composeAgentStep(run, step, 0, available);
+    if (!request) return denied(tr("模型步骤与已批准的工具结果不符。"));
+    return dispatchAgentStep(run, std::move(step), std::move(*request), {}, std::move(delta), std::move(output));
+}
+
+Task SessionService::dispatchAgentStep(const std::shared_ptr<Run>& run, ModelStep step, GatewayRequest request,
+                                       pr::CancellationToken caller, Delta delta, std::shared_ptr<ModelReply> output)
+{
     auto& scope = *run->agent;
-    if (!scope.search && !scope.preset.isEmpty() && scope.preset != "analysis")
-        return denied(tr("当前模式不允许通用模型调用。"));
-    if (scope.search && scope.search->omitOptionalReadOffer() && step.tools.size() == 1 &&
-        step.tools.first().name == workspaceReadToolName) step.tools.clear();
-    if (!scope.accepts(step)) return denied(tr("模型步骤与已批准的工具结果不符。"));
-    if (!scope.tools.isEmpty() && !sameTools(scope.tools, materialTools()))
-        return denied(tr("材料读取工具已经变更。"));
-    auto request = scope.baseline;
-    request.tools = scope.tools;
-    if (scope.search && !searchTools(step, request, scope)) return denied(tr("工作区工具作用范围已变更。"));
+    if (scope.search && !scope.search->beginModelCall(request.tools, scope.followup()))
+        return denied(tr("工作区工具作用范围已变更。"));
     scope.calling = true;
-    request.continuation = step.continuation;
-    request.cancel = step.cancel;
     auto reply = std::make_shared<std::optional<pr::Result<GatewayReply>>>();
-    auto task = gateway_.invoke([this, request = std::move(request), delta, reply](GatewayPort& gateway) mutable {
-        if (retiring() || request.cancel.isCancellationRequested()) return denied(tr("模型步骤已取消。"));
+    auto task = gateway_.invoke([this, run, caller, request = std::move(request), delta, reply](GatewayPort& gateway) mutable {
+        if (!activeAgent(run) || caller.isCancellationRequested() || request.cancel.isCancellationRequested())
+            return denied(tr("模型步骤已取消。"));
         auto pending = gateway.generate(std::move(request), delta);
         return pending.thenOn(scheduler_, [reply](const pr::Result<GatewayReply>& value) { reply->emplace(value); });
     });
     pr::Promise<void> done;
-    task.thenOn(scheduler_, [this, run, step = std::move(step), output, reply, done](const pr::Result<void>& status) {
+    task.thenOn(scheduler_, [this, run, caller, step = std::move(step), output, reply, done](const pr::Result<void>& status) {
         auto& scope = *run->agent;
         scope.calling = false;
         if (!status.hasValue()) done.reject(status.error());
         else if (*reply && !(*reply)->hasValue()) done.reject((*reply)->error());
-        else if (!*reply || (*reply)->value().cancelled || !activeAgent(run) || step.cancel.isCancellationRequested())
+        else if (!*reply || (*reply)->value().cancelled || !activeAgent(run) || step.cancel.isCancellationRequested() ||
+                 caller.isCancellationRequested())
             done.reject(pr::makeError(pr::ErrorCode::OperationCancelled, "Agent generation cancelled"));
         else {
             const auto& response = (*reply)->value();

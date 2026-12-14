@@ -21,7 +21,7 @@ target_link_libraries(loom_ai_session_storage PUBLIC loom_ai_history PluginRunti
 add_library(loom_ai_session_service STATIC src/catalog.cpp src/session_service.cpp src/activation.cpp src/enhancements.cpp
     src/reminders.cpp
     src/workflow_material.cpp src/schedules.cpp src/scheduled_dispatch.cpp
-    src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/workspace_search_admission.cpp src/workspace_search.cpp
+    src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/agent_context.cpp src/workspace_search_admission.cpp src/workspace_search.cpp
     src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/workflows.cpp src/workflow_wire.cpp
     src/conversation_title.cpp src/goals.cpp src/goal_model.cpp src/goal_search.cpp)
 target_link_libraries(loom_ai_session_service PUBLIC loom_ai_session_storage)
@@ -53,6 +53,9 @@ if(BUILD_TESTING)
     add_executable(loom_ai_agent_scope_test tests/agent_scope.cpp)
     target_link_libraries(loom_ai_agent_scope_test PRIVATE loom_ai_session_service)
     add_test(NAME session.agent_scope COMMAND loom_ai_agent_scope_test)
+    add_executable(loom_ai_agent_context_test tests/agent_context.cpp)
+    target_link_libraries(loom_ai_agent_context_test PRIVATE loom_ai_session_service)
+    add_test(NAME session.agent_context COMMAND loom_ai_agent_context_test)
     add_executable(loom_ai_session_features_test tests/features.cpp)
     target_link_libraries(loom_ai_session_features_test PRIVATE loom_ai_session_service)
     add_test(NAME session.features COMMAND loom_ai_session_features_test)

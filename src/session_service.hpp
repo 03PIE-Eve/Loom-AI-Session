@@ -6,6 +6,7 @@
 #include "goal_state.hpp"
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/agent_presets.hpp>
+#include <loom_ai/agent_context.hpp>
 #include <loom_ai/material_source.hpp>
 #include <loom_ai/planning.hpp>
 #include <loom_ai/workflow_session.hpp>
@@ -27,7 +28,8 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::SessionDetailsPort, public ports::WorkflowSessionPort, public ports::WorkflowStageModelPort,
                              public ports::DelegatedReviewPort, public ports::TeamTextModelPort, public ports::TitleSessionPort,
                              public ports::GoalSessionPort, public ports::GoalModelPort, public ports::GoalControlModelPort,
-                             public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort {
+                             public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort,
+                             public ports::AgentContextPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -43,6 +45,9 @@ public:
     void agent(std::optional<plugin_runtime::ServiceRef<ports::AgentPort>>);
     void harness(std::optional<plugin_runtime::ServiceRef<ports::HarnessPort>>);
     plugin_runtime::Task<void> generate(ports::ModelStep, ports::Delta, std::shared_ptr<ports::ModelReply>) override;
+    ports::Task measure(ports::ModelStep, int, std::shared_ptr<ports::AgentContextMeasurement>) override;
+    ports::Task generateMeasured(QString, QString, plugin_runtime::CancellationToken, ports::Delta,
+                                 std::shared_ptr<ports::ModelReply>) override;
     plugin_runtime::Result<QString> prepare(const QString&, const QString&, const ports::Material&) override;
     plugin_runtime::Result<ports::Material> checkout(const QString&, const QString&, const QString&) override;
     void discard(const QString&, const QString&, const QString&) override;
@@ -178,6 +183,9 @@ private:
     QVector<ports::ToolDescription> materialTools() const;
     bool activeAgent(const std::shared_ptr<Run>&) const;
     void startAgent(const std::shared_ptr<Run>&, ports::GatewayRequest);
+    std::optional<ports::GatewayRequest> composeAgentStep(const std::shared_ptr<Run>&, ports::ModelStep&, int, int&) const;
+    ports::Task dispatchAgentStep(const std::shared_ptr<Run>&, ports::ModelStep, ports::GatewayRequest,
+                                  plugin_runtime::CancellationToken, ports::Delta, std::shared_ptr<ports::ModelReply>);
     void update(const std::shared_ptr<Run>&, ports::PublicUpdate);
     template<class Port> const Binding<Port>& searchService() const { return std::get<Binding<Port>>(searchServices_); }
     void searchChanged();

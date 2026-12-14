@@ -1,5 +1,6 @@
 #include "agent_scope.hpp"
 #include <QCryptographicHash>
+#include <QDir>
 #include <QJsonDocument>
 #include <iostream>
 #include <stdexcept>
@@ -34,6 +35,10 @@ void verify()
     const QJsonObject call{{"id", "wire"}, {"type", "function"}, {"function", function}};
     const ModelReply reply{{}, {call}};
     require(!scope.record(step, {{}, {call, call}}, 1, 2), "Duplicate call IDs accepted");
+    auto ambiguous = call;
+    ambiguous.insert("function", QJsonObject{{"name", "read_material"},
+                                              {"arguments", R"({"materialId":"other","materialId":"sample"})"}});
+    require(!scope.record(step, {{}, {ambiguous}}, 1, 2), "Ambiguous material ID accepted");
     require(scope.record(step, reply, 1, 2), "Valid tool request rejected");
     require(!scope.accepts(step), "Tool continuation bypassed");
     step.continuation.append(QJsonObject{{"role", "assistant"}, {"content", ""}, {"tool_calls", reply.toolCalls}});
@@ -65,11 +70,24 @@ void verify()
     wrong = step;
     wrong.referencedMaterials.clear();
     require(!scope.accepts(wrong), "Undeclared reference accepted");
+    require(!scope.record(step, reply, 1, 2), "Replayed wire ID accepted on the next model turn");
     require(scope.record(step, {"Answer", {}}, 3, 4), "Final answer not recorded");
     require(scope.finalReply({"Answer", {"sample"}}) && !scope.finalReply({"other", {"sample"}}) &&
             !scope.finalReply({"Answer", {}}) && !scope.accepts(step), "Final scope mismatch");
     require(scope.usage.inputTokens == 4 && scope.usage.outputTokens == 6 && scope.usage.completedCalls == 2,
             "Agent usage loss");
+
+    WorkspaceSearchAdmission search({"workspace", {QDir::tempPath(), "root"}, {}}, [] { return true; });
+    require(search.beginModelCall({{workspaceSearchToolName, "literal", {{"name", workspaceSearchToolName}}}}, false),
+            "Could not authorize search");
+    auto accept = [&](QString args) {
+        auto searchCall = call;
+        searchCall.insert("function", QJsonObject{{"name", workspaceSearchToolName}, {"arguments", args}});
+        return search.validResponse({searchCall});
+    };
+    require(!accept(R"({"query":"other","query":"needle"})") && !accept(R"({"query":"text\u2028line"})") &&
+            !accept(R"({"query":"\ud800"})") && accept(R"({"query":"text: \"needle\", ok"})"),
+            "Literal query parsing did not enforce unambiguous one-line text");
 }
 }
 

@@ -1,4 +1,5 @@
 #include "workspace_search_admission.hpp"
+#include "tool_arguments.hpp"
 #include <QDir>
 #include <QObject>
 #include <QSet>
@@ -27,11 +28,7 @@ QString issuedQuery(const QJsonObject& call)
     const auto function = call.value("function").toObject();
     if (call.value("type") != "function" || call.value("id").toString().isEmpty() ||
         function.value("name") != workspaceSearchToolName) return {};
-    const auto args = QJsonDocument::fromJson(function.value("arguments").toString().toUtf8()).object();
-    if (args.size() != 1 || !args.value("query").isString()) return {};
-    const auto query = args.value("query").toString();
-    if (query.trimmed().isEmpty() || query.size() > 160 || query.contains('\r') || query.contains('\n') || query.contains(QChar::Null)) return {};
-    return query;
+    return singleToolArgument(function.value("arguments").toString(), "query", 160);
 }
 
 struct WireSearch {

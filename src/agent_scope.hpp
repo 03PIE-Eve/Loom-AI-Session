@@ -10,9 +10,20 @@
 
 namespace loom_ai {
 
+bool sameTools(const QVector<ports::ToolDescription>& expected, const QVector<ports::ToolDescription>& offered);
+
 // One admitted run, owned by Session on the application thread. Never exposed
 // over the service boundary. A material ticket is scoped to one wire call.
 struct AgentScope {
+    struct Prepared {
+        QString id;
+        int omitted = 0;
+        ports::ModelStep step;
+        ports::GatewayRequest request;
+    };
+    std::optional<Prepared> prepared;
+    bool measured = false;
+    int contextLimit = 0;
     ports::GatewayRequest baseline;
     QVector<ports::Material> materials;
     QVector<ports::ToolDescription> tools;
@@ -44,7 +55,7 @@ private:
     struct Read { QString id, wire, ticket; bool approved = false; };
     const ports::Material* material(const QString& id) const;
     QHash<QString, Read> reads_;
-    QSet<QString> used_, reserved_, checked_, references_;
+    QSet<QString> issued_, used_, reserved_, checked_, references_;
     QJsonArray prefix_, calls_;
     QString finalText_;
     bool completed_ = false;
