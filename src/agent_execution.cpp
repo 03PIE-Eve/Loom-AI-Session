@@ -126,7 +126,8 @@ Task SessionService::dispatchAgentStep(const std::shared_ptr<Run>& run, ModelSte
     scope.calling = true;
     auto reply = std::make_shared<std::optional<pr::Result<GatewayReply>>>();
     auto task = gateway_.invoke([this, run, caller, request = std::move(request), delta, reply](GatewayPort& gateway) mutable {
-        if (!activeAgent(run) || caller.isCancellationRequested() || request.cancel.isCancellationRequested())
+        if (!activeAgent(run) || caller.isCancellationRequested() || request.cancel.isCancellationRequested() ||
+            (run->agent->searchSkill && !run->agent->search->current()))
             return denied(tr("模型步骤已取消。"));
         auto pending = gateway.generate(std::move(request), delta);
         return pending.thenOn(scheduler_, [reply](const pr::Result<GatewayReply>& value) { reply->emplace(value); });
@@ -201,6 +202,7 @@ void SessionService::update(const std::shared_ptr<Run>& run, PublicUpdate event)
             lines.at(number - 1) != "- [ ] " + event.text) return;
     }
     if (event.kind == "skill_activated" || event.id == "skill.activated") {
+        if (scope.searchSkill && !scope.searchSkill->activated) return;
         const auto& selected = scope.preset == "skill-routing" ? scope.selectedSkill : scope.preset;
         if (event.kind != "skill_activated" || event.id != "skill.activated" || !isSkillPreset(selected) ||
             event.text != selected) return;
@@ -278,9 +280,13 @@ Task SessionService::answerChecked(QString id, QString action, bool allow, bool 
     }
     publish();
     pr::Promise<void> done;
-    onDisk([this, id, action, allow, retainOriginal, summary, run, done](HistoryLane::Storage& db) {
-        if (run->stop.token().isCancellationRequested() || !db->appendPublicEvent(id, "session.decision/" + action,
-                allow ? "decision_allowed" : "decision_denied", summary)) throw std::runtime_error("Approval expired");
+    onDisk([this, id, action, allow, retainOriginal, summary, run, done, directory = run->agent->directory,
+            preset = run->agent->preset](HistoryLane::Storage& db) {
+        if (run->stop.token().isCancellationRequested()) throw std::runtime_error("Approval expired");
+        const bool stored = isWorkspaceSearchSkillPreset(preset)
+            ? db->recordWorkspaceSearchSkillDecision(run->admission, directory, preset, action, allow, summary)
+            : db->appendPublicEvent(id, "session.decision/" + action, allow ? "decision_allowed" : "decision_denied", summary);
+        if (!stored) throw std::runtime_error("Approval expired");
         return [this, run, id, action, allow, retainOriginal, done, state = catalog_.read(*db)] {
             bool accepted = false;
             if (activeAgent(run) && (!retainOriginal || (readAvailable() && run->retainPermission &&

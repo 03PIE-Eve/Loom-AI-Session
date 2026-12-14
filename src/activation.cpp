@@ -43,6 +43,10 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!effect.hasValue()) return pr::failedTask(effect.error());
         auto provided = context.provide<SessionPort>({sessionKey}, session);
         if (!provided.hasValue()) return pr::failedTask(provided.error());
+        auto skillUi = context.provide<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}, session);
+        if (!skillUi.hasValue()) return pr::failedTask(skillUi.error());
+        auto skillModel = context.provide<WorkspaceSearchSkillModelPort>({workspaceSearchSkillModelKey}, session);
+        if (!skillModel.hasValue()) return pr::failedTask(skillModel.error());
         auto retry = context.provide<RetrySessionPort>({retrySessionKey}, session);
         if (!retry.hasValue()) return pr::failedTask(retry.error());
         auto meter = context.provide<AgentContextPort>({agentContextKey}, session);
@@ -163,6 +167,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<HistorySearchSessionPort>({historySearchSessionKey}),
         pr::ServiceOutput::of<RetrySessionPort>({retrySessionKey}),
         pr::ServiceOutput::of<AutoCompactionSessionPort>({autoCompactionSessionKey}),
+        pr::ServiceOutput::of<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}),
+        pr::ServiceOutput::of<WorkspaceSearchSkillModelPort>({workspaceSearchSkillModelKey}),
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
         pr::ServiceOutput::of<WorkflowMaterialPort>({workflowMaterialKey}),

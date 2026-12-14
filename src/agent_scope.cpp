@@ -1,5 +1,6 @@
 #include "agent_scope.hpp"
 #include "tool_arguments.hpp"
+#include <loom_ai/goal_control.hpp>
 #include <QCryptographicHash>
 #include <QTextCodec>
 #include <QUuid>
@@ -88,6 +89,19 @@ bool AgentScope::meter(qint64 inputTokens, qint64 outputTokens)
 bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 inputTokens, qint64 outputTokens)
 {
     if (step.cancel.isCancellationRequested()) return false;
+    if (searchSkill) {
+        if (!searchSkill->activated || searchSkill->lifetime.isCancellationRequested() || !search ||
+            !reply.text.isValidUtf16() || reply.text.contains(QChar::Null)) return false;
+        if (followup()) {
+            if (!reply.toolCalls.isEmpty()) return false;
+        } else {
+            if (reply.toolCalls.size() != 1) return false;
+            const auto wire = reply.toolCalls.first().toObject();
+            const auto function = wire.value("function").toObject();
+            if (wire.size() != 3 || !goal_control_detail::validId(wire.value("id").toString()) ||
+                function.size() != 2 || function.value("name") != workspaceSearchToolName) return false;
+        }
+    }
     QSet<QString> wires;
     if (search && (!search->current() || !search->validResponse(reply.toolCalls) ||
         (reply.toolCalls.isEmpty() && reply.text.trimmed().isEmpty()))) return false;
@@ -115,6 +129,8 @@ bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 i
 
 bool AgentScope::finalReply(const AgentReply& reply) const
 {
+    if (searchSkill && (!searchSkill->activated || !search || !search->result() || !reply.references.isEmpty()))
+        return false;
     if (featureFinal) return !calling && reply.text == *featureFinal &&
         (preset == "material-workflow" ? reply.references == baseline.materialIds : reply.references.isEmpty());
     return completed_ && !calling && reply.text == finalText_ && matches(reply.references, references_);
@@ -148,7 +164,12 @@ QString AgentScope::reserve(const QString& action, const Material& metadata)
 
 QString AgentScope::approval(const QString& action) const
 {
-    if (search) return search->approvalLabel(action, baseline.route.model, baseline.route.endpoint);
+    if (search) {
+        auto label = search->approvalLabel(action, baseline.route.model, baseline.route.endpoint);
+        if (searchSkill && !label.isEmpty())
+            label.prepend(QStringLiteral("技能版本：%1\n").arg(ports::skillRouteName(preset)));
+        return label;
+    }
     const auto read = reads_.constFind(action);
     if (read == reads_.cend() || read->approved) return {};
     const auto file = material(read->id);
