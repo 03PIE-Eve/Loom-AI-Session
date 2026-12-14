@@ -92,7 +92,7 @@ void Schedules::poll()
 
 void Schedules::reconcile(Grants grants, ModelRoute route)
 {
-    if (!current(grants.history) || !owner_->authorized(route)) return failure({});
+    if (!current(grants.history) || owner_->admission_ || !owner_->authorized(route)) return failure({});
     grants_ = grants;
     auto sync = std::make_shared<Sync>();
     sync->history = grants.history;

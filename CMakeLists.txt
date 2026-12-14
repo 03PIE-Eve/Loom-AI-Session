@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiSession VERSION 0.3.0 LANGUAGES C CXX)
+project(LoomAiSession VERSION 0.4.0 LANGUAGES C CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PluginRuntime 0.4.0 EXACT CONFIG REQUIRED COMPONENTS QtPluginSdk)
-find_package(LoomAiContracts 2.2 CONFIG REQUIRED)
+find_package(LoomAiContracts 2.3 CONFIG REQUIRED)
 find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Core)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>" "$<$<COMPILE_LANGUAGE:CXX>:/permissive->")
 include(CTest)
@@ -19,7 +19,7 @@ add_library(loom_ai_session_storage STATIC src/history_lane.cpp src/history_loca
 target_include_directories(loom_ai_session_storage PUBLIC src)
 target_link_libraries(loom_ai_session_storage PUBLIC loom_ai_history PluginRuntime::Qt)
 add_library(loom_ai_session_service STATIC src/catalog.cpp src/session_service.cpp src/activation.cpp src/enhancements.cpp
-    src/reminders.cpp src/read_artifacts.cpp
+    src/reminders.cpp src/read_artifacts.cpp src/plan_reviews.cpp
     src/workflow_material.cpp src/schedules.cpp src/scheduled_dispatch.cpp
     src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/agent_context.cpp src/workspace_search_admission.cpp src/workspace_search.cpp
     src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/workflows.cpp src/workflow_wire.cpp
@@ -46,6 +46,10 @@ if(BUILD_TESTING)
     add_executable(loom_ai_agent_context_test tests/agent_context.cpp)
     target_link_libraries(loom_ai_agent_context_test PRIVATE loom_ai_session_service)
     add_test(NAME session.agent_context COMMAND loom_ai_agent_context_test)
+    add_executable(loom_ai_plan_reviews_test tests/plan_reviews.cpp)
+    target_link_libraries(loom_ai_plan_reviews_test PRIVATE loom_ai_session_service)
+    add_test(NAME session.plan_reviews COMMAND loom_ai_plan_reviews_test)
+    set_tests_properties(session.plan_reviews PROPERTIES TIMEOUT 30)
     add_executable(loom_ai_read_artifacts_test tests/read_artifacts.cpp)
     target_link_libraries(loom_ai_read_artifacts_test PRIVATE loom_ai_session_service)
     add_test(NAME session.read_artifacts COMMAND loom_ai_read_artifacts_test)

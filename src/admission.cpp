@@ -38,6 +38,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     GatewayRequest request;
     std::optional<SessionFile> file;
     std::optional<HistoryWorkspaceReadReference> readSource;
+    QString reviewWorkspace;
     WorkspaceRoot root;
     CompactionInput context;
     std::optional<HistorySummary> expected;
@@ -66,6 +67,10 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             run->agent = std::make_shared<AgentScope>();
             submission.presetId = intent.presetId;
             run->agent->preset = intent.presetId;
+            if (intent.presetId == "plan-review") {
+                run->reviewLifetime = owner.reviewLifetime_.token();
+                reviewWorkspace = owner.snapshot_.selectedWorkspaceId;
+            }
             if (intent.presetId == "skill-routing") run->agent->choices = routeDirectory(owner.presets());
             if (intent.presetId == teamTextPreset) team = owner.teamDefinition();
         }
@@ -174,6 +179,8 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             if (!input.conversationId.isEmpty()) {
                 const auto row = db->conversation(input.conversationId);
                 if (!row || row->archived) throw std::runtime_error("Select an active conversation");
+                if (input.presetId == "plan-review" && (self->owner.catalog_.selection != input.conversationId ||
+                    row->workspaceId != self->reviewWorkspace)) throw std::runtime_error("Plan workspace changed");
                 if (self->file && self->file->workspaceId != row->workspaceId)
                     throw std::runtime_error("The workspace scope changed");
                 if (const auto known = db->priorSubmission(input)) {
@@ -214,6 +221,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                 throw std::runtime_error("请先等待当前回答完成。");
             if (turn.status != "completed" || (turn.mode != "direct" && turn.mode != "agent")) continue;
             if (turn.presetId == teamTextPreset || turn.presetId == "workflow-template") continue;
+            if (turn.presetId == "plan-review" && turn.text.isEmpty()) continue;
             if (turn.endpoint != submission.endpoint || turn.provider != submission.provider)
                 throw std::runtime_error("模型端点已更改，请新建会话，原历史不会发送到新端点。");
             context.turns.append({turn.runId, turn.prompt, turn.text});
@@ -294,8 +302,14 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         request.messages = summaryMessages(context.turns, context.covered, context.activeText);
         request.messages.append({"user", submission.prompt});
         run->admission = db.submit(submission, update, [this] {
-            return context.cancel.isCancellationRequested() || owner.lifetime_.isCancellationRequested();
+            return context.cancel.isCancellationRequested() || owner.lifetime_.isCancellationRequested() ||
+                   run->reviewLifetime.isCancellationRequested();
         });
+        if (submission.presetId == "plan-review" && !run->admission.replayed) {
+            const auto& record = run->admission;
+            const auto row = db.conversation(record.conversationId);
+            run->reviewScope = PlanReviewScope{db.reminderScope(), record.conversationId, row->workspaceId, record.runId};
+        }
         if (submission.presetId == "user-question" && !run->admission.replayed) {
             const auto& record = run->admission;
             const auto ownerRow = db.conversation(record.conversationId);
@@ -357,6 +371,10 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
         return invalid(tr("请确认当前模型和端点后重试。"));
     if (intent.agent && (!agent_ || !harness_ || intent.image))
         return invalid(tr("增强模式需要 Agent 和 Harness，图片仅支持直接问答。"));
+    if (intent.presetId == "plan-review" && !intent.sessionId.isEmpty() &&
+        (intent.sessionId != snapshot_.selectedId || archived_ ||
+         (!intent.workspaceId.isEmpty() && intent.workspaceId != snapshot_.selectedWorkspaceId)))
+        return invalid(tr("请在原会话和工作区内制定计划。"));
     const bool attachment = intent.file.has_value() || intent.document.has_value();
     if (!intent.presetId.isEmpty() && (!intent.agent || intent.search || intent.image ||
         (attachment != (intent.presetId == "material-workflow")) ||

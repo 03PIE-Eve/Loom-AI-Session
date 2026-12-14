@@ -69,6 +69,7 @@ Task SessionService::stop()
         goalView_.observers.clear();
         titlePermission_.requestCancel();
         readLifetime_.requestCancel();
+        reviewLifetime_.requestCancel();
         revokeReadGrant();
         invalidatePreview();
         if (admission_) admission_->requestCancel();
@@ -183,6 +184,7 @@ void SessionService::replace(ViewState state)
         state.archived != archived_ || (readGrant_ && !state.readArtifacts.contains(readGrant_->reference.key.runId)))
         revokeReadGrant();
     archived_ = state.archived;
+    reviewRecord_ = std::move(state.review);
     readArtifacts_ = std::move(state.readArtifacts);
     if (state.selectedId != summaries_.sessionId || state.active != summaries_.activeText || state.busy)
         invalidatePreview();
@@ -308,6 +310,10 @@ void SessionService::dispatch(const std::shared_ptr<Run>& run, GatewayRequest re
 
 Task SessionService::cancel(QString runId)
 {
+    if (!reviewDecision_.isEmpty() && runId == reviewDecision_ && admission_) {
+        admission_->requestCancel();
+        return pr::completedTask();
+    }
     auto run = runs_.value(runId);
     if (!run && !retiring()) {
         for (const auto& turn : std::as_const(snapshot_.turns))

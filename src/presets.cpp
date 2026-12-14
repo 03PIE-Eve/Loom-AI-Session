@@ -44,8 +44,8 @@ QVector<AgentPreset> SessionService::presets() const
 {
     QVector<AgentPreset> supported;
     const auto& provider = searchService<AgentPresetPort>();
-    if (retiring() || !agent_ || !harness_ || !provider) return supported;
-    const auto status = provider->withService([&](AgentPresetPort& catalog) {
+    if (retiring() || !agent_ || !harness_) return supported;
+    if (provider) provider->withService([&](AgentPresetPort& catalog) {
         for (const auto& item : catalog.presets()) {
             const auto& id = item.id;
             if (id == "analysis" || id == "plan" || id == "skill-routing" || id == "delegated-review" ||
@@ -53,7 +53,7 @@ QVector<AgentPreset> SessionService::presets() const
                 (isSkillPreset(id) && !isWorkspaceSearchSkillPreset(id))) supported.append(item);
         }
     });
-    if (!status.hasValue()) return {};
+    if (reviewAvailable()) supported.append({"plan-review", tr("制定计划并审核")});
     if (const auto definition = teamDefinition()) supported.append({teamTextPreset, definition->label});
     return supported;
 }
@@ -108,7 +108,8 @@ Task SessionService::featureCall(const std::shared_ptr<Run>& run, GatewayRequest
 Task SessionService::plan(const QString& id, pr::CancellationToken cancel, std::shared_ptr<PlanReply> output)
 {
     const auto run = runs_.value(id);
-    if (!output || !activeAgent(run) || run->agent->preset != "plan" || run->agent->textConsumed)
+    if (!output || !activeAgent(run) || run->agent->textConsumed ||
+        (run->agent->preset != "plan" && (!run->reviewScope || run->reviewLifetime.isCancellationRequested())))
         return denied(tr("计划请求已失效。"));
     run->agent->textConsumed = true;
     auto request = run->agent->baseline;
@@ -120,6 +121,10 @@ Task SessionService::plan(const QString& id, pr::CancellationToken cancel, std::
         "on one line, at most 240 characters. Describe proposed work without claiming it is already done.")});
     return featureCall(run, std::move(request), {}, [output, run](const GatewayReply& value) {
         if (!value.toolCalls.isEmpty() || !decodePlan(value.text, *output)) return false;
+        if (run->reviewScope) {
+            run->plannedDigest = planReviewDigest({*run->reviewScope, *output});
+            return !run->plannedDigest.isEmpty();
+        }
         QStringList lines;
         for (const auto& step : output->steps) lines.append(QStringLiteral("- [ ] ") + step.text);
         run->agent->featureFinal = lines.join('\n');

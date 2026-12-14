@@ -30,6 +30,7 @@ void SessionService::enhancedChanged()
 {
     if (!agent_ || !harness_) {
         if (admission_ && admittingAgent_) admission_->requestCancel();
+        if (admission_ && !reviewDecision_.isEmpty()) admission_->requestCancel();
         for (const auto& run : runs_) if (run->agent) run->stop.requestCancel();
     }
     workflow(workflows_);
@@ -67,6 +68,7 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
     scope.baseline = std::move(baseline);
     if (!activeAgent(run)) return settle(run, HistoryOutcome::Cancelled, {});
     if (run->question) return ask(run);
+    if (run->reviewScope) return prepareReviewedPlan(run);
     if (!scope.preset.isEmpty() && !searchService<AgentPresetPort>())
         return settle(run, HistoryOutcome::Failed, tr("所选模式已停用。"));
     if (!scope.materials.isEmpty()) {

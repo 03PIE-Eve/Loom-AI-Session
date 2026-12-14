@@ -53,6 +53,10 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!source.hasValue()) return pr::failedTask(source.error());
         auto planning = context.provide<PlanningPort>({planningKey}, session);
         if (!planning.hasValue()) return pr::failedTask(planning.error());
+        auto reviewUi = context.provide<PlanReviewSessionPort>({planReviewSessionKey}, session);
+        if (!reviewUi.hasValue()) return pr::failedTask(reviewUi.error());
+        const auto reviewAgent = bindOptional<PlanReviewPort>(context, planReviewKey, session, &SessionService::bindPlanReviews);
+        if (!reviewAgent.hasValue()) return pr::failedTask(reviewAgent.error());
         auto skill = context.provide<SkillModelPort>({skillModelKey}, session);
         if (!skill.hasValue()) return pr::failedTask(skill.error());
         auto routing = context.provide<SkillRoutingPort>({skillRoutingKey}, session);
@@ -151,6 +155,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
         pr::ServiceOutput::of<WorkflowMaterialPort>({workflowMaterialKey}),
         pr::ServiceOutput::of<AgentContextPort>({agentContextKey}),
+        pr::ServiceOutput::of<PlanReviewSessionPort>({planReviewSessionKey}),
         pr::ServiceOutput::of<TitleSessionPort>({titleSessionKey}),
         pr::ServiceOutput::of<GoalSessionPort>({goalSessionKey}), pr::ServiceOutput::of<GoalModelPort>({goalModelKey}),
         pr::ServiceOutput::of<GoalControlModelPort>({goalControlModelKey}),
