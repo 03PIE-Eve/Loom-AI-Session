@@ -51,6 +51,11 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         context.automatic = true;
         context.question = intent.text;
         context.cancel = owner.admission_->token();
+        if (intent.sessionId.isEmpty() && !intent.agent && owner.autoTitle_) {
+            submission.allowAutomaticTitle = true;
+            run->titleRoute = intent.route;
+            run->titlePermission = owner.titlePermission_.token();
+        }
         if (intent.agent) {
             submission.mode = "agent";
             run->agent = std::make_shared<AgentScope>();

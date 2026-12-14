@@ -8,6 +8,7 @@
 #include <loom_ai/material_source.hpp>
 #include <loom_ai/planning.hpp>
 #include <loom_ai/workflow_session.hpp>
+#include <loom_ai/title_session.hpp>
 #include <loom_ai/delegated_review.hpp>
 #include <loom_ai/workspace_files.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
@@ -21,11 +22,13 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::ModelPort, public ports::MaterialSourcePort, public ports::PlanningPort,
                              public ports::SkillModelPort, public ports::SkillRoutingPort, public ports::UserQuestionModelPort,
                              public ports::SessionDetailsPort, public ports::WorkflowSessionPort, public ports::WorkflowStageModelPort,
-                             public ports::DelegatedReviewPort, public ports::TeamTextModelPort {
+                             public ports::DelegatedReviewPort, public ports::TeamTextModelPort, public ports::TitleSessionPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
     plugin_runtime::Task<void> stop();
+    bool autoTitle() const override { return autoTitle_; }
+    ports::Task setAutoTitle(bool) override;
     std::unique_ptr<ports::SessionSubscription> subscribe(
         std::function<void(const ports::SessionSnapshot&)>) override;
     plugin_runtime::Task<void> command(ports::SessionCommand) override;
@@ -111,6 +114,8 @@ private:
         std::shared_ptr<Question> question;
         std::optional<ports::TeamTextIdentity> team;
         std::optional<HistoryWorkflow> workflow;
+        std::optional<ports::ModelRoute> titleRoute;
+        plugin_runtime::CancellationToken titlePermission;
         QSet<QString> requestedStages;
         bool userCancelled = false;
         QString pendingAction, pendingSummary;
@@ -127,6 +132,8 @@ private:
     };
 
     void publish();
+    void loadTitlePolicy();
+    void requestTitle(HistoryAdmission, ports::ModelRoute, QString, plugin_runtime::CancellationToken);
     void replace(ViewState);
     bool authorized(const ports::ModelRoute&) const;
     void publishSummary();
@@ -180,6 +187,8 @@ private:
     QTimer retirementCheck_;
     QTimer presetCheck_;
     bool switching_ = false, stopping_ = false, closing_ = false;
+    bool autoTitle_ = false;
+    plugin_runtime::CancellationSource titlePermission_;
     int pending_ = 0;
     std::shared_ptr<plugin_runtime::CancellationSource> admission_;
     bool preparingSummary_ = false, reading_ = false;

@@ -20,7 +20,8 @@ target_include_directories(loom_ai_session_storage PUBLIC src)
 target_link_libraries(loom_ai_session_storage PUBLIC loom_ai_history PluginRuntime::Qt)
 add_library(loom_ai_session_service STATIC src/catalog.cpp src/session_service.cpp src/activation.cpp src/enhancements.cpp
     src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/workspace_search_admission.cpp src/workspace_search.cpp
-    src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/workflows.cpp src/workflow_wire.cpp)
+    src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/workflows.cpp src/workflow_wire.cpp
+    src/conversation_title.cpp)
 target_link_libraries(loom_ai_session_service PUBLIC loom_ai_session_storage)
 plugin_runtime_add_qt_plugin(loom_ai_session SOURCE src/plugin.cpp
     MODULE_ID org.loom.ai.session PLUGIN_ID loom.ai.session MODULE_VERSION ${PROJECT_VERSION} DATA_UNINSTALL)

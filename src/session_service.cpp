@@ -41,6 +41,7 @@ SessionService::SessionService(pr::ServiceRef<GatewayPort> gateway, HistoryLocat
 Task SessionService::open(pr::CancellationToken lifetime)
 {
     lifetime_ = lifetime;
+    loadTitlePolicy();
     retirementCheck_.start(25);
     presetCheck_.start(350);
     return openDirectory(location_.directory, true);
@@ -65,6 +66,7 @@ Task SessionService::stop()
         summaryObservers_.clear();
         details_.observers.clear();
         workflowView_.observers.clear();
+        titlePermission_.requestCancel();
         invalidatePreview();
         if (admission_) admission_->requestCancel();
         if (rootChange_) rootChange_->requestCancel();
@@ -108,6 +110,10 @@ Task SessionService::openDirectory(QString directory, bool initial)
     if (!initial && location_.choiceFile.isEmpty()) return invalid(tr("当前实例已指定历史目录。"));
     pr::Promise<void> done;
     switching_ = true;
+    if (!initial) {
+        titlePermission_.requestCancel();
+        titlePermission_ = pr::CancellationSource{};
+    }
     onDisk([this, directory = QDir::cleanPath(directory), initial, done](HistoryLane::Storage& db) {
         if (!db || QFileInfo(catalog_.directory) != QFileInfo(directory)) {
             // Keep the old writer live until the replacement and its selection
@@ -316,7 +322,8 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
     const auto references = outcome == HistoryOutcome::Completed ? run->references : QStringList{};
     const auto directory = run->agent ? run->agent->directory : WorkspaceSearchScope{};
     onDisk([this, admission, outcome, text = std::move(text), usage, references, directory, question = run->question,
-            metadata = run->searchMetadata, artifact = run->artifact](HistoryLane::Storage& db) {
+            metadata = run->searchMetadata, artifact = run->artifact, route = run->titleRoute,
+            permission = run->titlePermission](HistoryLane::Storage& db) {
         QString search;
         if (outcome == HistoryOutcome::Completed && !metadata.isEmpty()) {
             const auto conversation = db->conversation(admission.conversationId);
@@ -329,9 +336,13 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
                          search.isEmpty() ? std::nullopt : artifact);
         if (!saved)
             throw std::runtime_error("The active attempt changed before completion");
-        return [this, admission, state = catalog_.read(*db)] {
+        std::optional<QString> prompt;
+        if (route && outcome == HistoryOutcome::Completed && !permission.isCancellationRequested())
+            prompt = db->firstTurnTitlePrompt(admission, route->model, route->endpoint);
+        return [this, admission, state = catalog_.read(*db), prompt, route, permission] {
             runs_.remove(admission.runId);
             replace(state);
+            if (prompt) requestTitle(admission, *route, *prompt, permission);
         };
     }, [this, admission](const QString& reason) {
         runs_.remove(admission.runId);

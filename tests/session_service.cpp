@@ -452,6 +452,40 @@ void verify()
     command({SessionAction::SetWorkspaceRoot, scoped, {}});
     require(view.workspaces.first().rootIdentity.isEmpty(), "Workspace root was not cleared");
     require(fileService.retire().hasValue(), "Files retirement failed");
+    auto titles = kernel.services().find<TitleSessionPort>({titleSessionKey}).value();
+    bool enabled = true;
+    require(titles.withService([&](TitleSessionPort& port) { enabled = port.autoTitle(); }).hasValue() && !enabled,
+            "Automatic title was not opt-in");
+    auto setTitles = [&](bool value) { wait(titles.invoke([=](TitleSessionPort& port) { return port.setAutoTitle(value); })); };
+    setTitles(true);
+    command({SessionAction::Select, {}, {}});
+    auto requestTitle = [&](const QString& key) {
+        const auto n = gateway->requests.size();
+        send({{}, key, "First public question", gateway->route});
+        until([&] { return gateway->requests.size() == n + 2; }, "No title request");
+        const auto& title = gateway->requests.last();
+        require(title.output == GatewayOutput::ConversationTitle && title.messages.size() == 1 &&
+                title.messages.first().text == "First public question" && title.messages.first().role == "user" &&
+                !title.image && title.materials.isEmpty(), "Title sent unapproved data");
+    };
+    requestTitle("title-1");
+    gateway->respond("New title");
+    auto hasTitle = [&](const QString& value) {
+        for (const auto& row : view.sessions) if (row.id == view.selectedId) return row.title == value;
+        return false;
+    };
+    until([&] { return hasTitle("New title"); }, "Title not persisted");
+    command({SessionAction::Select, {}, {}});
+    requestTitle("title-2");
+    command({SessionAction::Rename, view.selectedId, "User name"});
+    gateway->respond("Ignore this title");
+    command({SessionAction::Select, {}, {}});
+    requestTitle("title-3");
+    setTitles(false);
+    require(gateway->requests.last().cancel.isCancellationRequested(), "Title grant not revoked");
+    gateway->respond("Too late");
+    command({SessionAction::Search, {}, "User name"});
+    require(view.sessions.size() == 1 && view.sessions.first().title == "User name", "Late title replaced a rename");
     watch.reset();
     observer.reset();
     wait(instance.stop());

@@ -250,6 +250,10 @@ plugin_runtime::Result<void> deleteSessionLocalData(const QString& appData, cons
         std::unique_ptr<QLockFile> lock;
         std::map<QString, HistoryDirectory> directories;
         std::vector<File> markers;
+        if (pins.hold(fixedDrivePath(appData))) {
+            auto settings = openFile(QDir(appData).filePath("loom-ai-session.json"), true);
+            if (settings) markers.push_back(std::move(settings));
+        }
         for (const auto& path : configuredDirectories(configurations)) addHistoryDirectory(directories, path, false);
         if (pins.hold(root.absolutePath())) {
             lock = std::make_unique<QLockFile>(root.filePath("history-locations.lock"));

@@ -63,6 +63,7 @@ void purgeAllDiscoveredHistories()
     for (const auto sidecar : {"history.sqlite3-journal", "history.sqlite3-wal", "history.sqlite3-shm"})
         writeFile(pathIn(chosen, sidecar), "owned SQLite companion");
     writeFile(pathIn(chosen, "export.md"), "user export");
+    writeFile(pathIn(profile, "loom-ai-session.json"), "{}");
     writeFile(pathIn(configured, "user-source.txt"), "source document");
     check(QDir().mkpath(foreign), "Cannot create unrelated database fixture");
     writeFile(pathIn(foreign, "history.sqlite3"), "unrelated file with the database basename");
@@ -77,6 +78,7 @@ void purgeAllDiscoveredHistories()
     const QStringList configs{QString{}, "{}", config};
     const auto result = deleteSessionLocalData(profile, configs);
     if (!result.hasValue()) throw std::runtime_error(result.error().message);
+    check(!exists(profile, "loom-ai-session.json"), "Session preferences were retained");
     for (const auto& directory : {standard.directory, named.directory, chosen, configured, previouslyOpened})
         check(!exists(directory, "history.sqlite3") && exists(directory, "models.ini"), "Unexpected session data or missing model settings");
     for (const auto sidecar : {"history.sqlite3-journal", "history.sqlite3-wal", "history.sqlite3-shm"})

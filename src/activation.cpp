@@ -57,6 +57,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!questions.hasValue()) return pr::failedTask(questions.error());
         auto details = context.provide<SessionDetailsPort>({sessionDetailsKey}, session);
         if (!details.hasValue()) return pr::failedTask(details.error());
+        auto titles = context.provide<TitleSessionPort>({titleSessionKey}, session);
+        if (!titles.hasValue()) return pr::failedTask(titles.error());
         auto workflow = context.provide<WorkflowSessionPort>({workflowSessionKey}, session);
         if (!workflow.hasValue()) return pr::failedTask(workflow.error());
         auto stages = context.provide<WorkflowStageModelPort>({workflowStageModelKey}, session);
@@ -112,6 +114,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<SessionDetailsPort>({sessionDetailsKey}), pr::ServiceOutput::of<WorkflowSessionPort>({workflowSessionKey}),
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
+        pr::ServiceOutput::of<TitleSessionPort>({titleSessionKey}),
         pr::ServiceOutput::of<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey})});
