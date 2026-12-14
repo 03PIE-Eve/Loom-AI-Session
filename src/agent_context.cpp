@@ -31,7 +31,7 @@ std::optional<GatewayRequest> SessionService::composeAgentStep(const std::shared
     if (!activeAgent(run) || run->goal || run->admission.runId != step.runId) return {};
     auto& scope = *run->agent;
     if (!scope.search && !scope.preset.isEmpty() && scope.preset != "analysis") return {};
-    if (scope.search && scope.search->omitOptionalReadOffer() && step.tools.size() == 1 &&
+    if (!scope.searchSkill && scope.search && scope.search->omitOptionalReadOffer() && step.tools.size() == 1 &&
         step.tools.first().name == workspaceReadToolName) step.tools.clear();
     if (!scope.accepts(step) || (!scope.tools.isEmpty() && !sameTools(scope.tools, materialTools()))) return {};
     auto request = scope.baseline;
@@ -64,7 +64,8 @@ Task SessionService::measure(ModelStep step, int omitted, std::shared_ptr<AgentC
     scope.calling = true;
     auto budget = std::make_shared<std::optional<pr::Result<TokenBudget>>>();
     auto pending = gateway_.invoke([this, run, wire = *request, budget](GatewayPort& gateway) mutable {
-        if (!activeAgent(run) || wire.cancel.isCancellationRequested()) return invalidContext();
+        if (!activeAgent(run) || wire.cancel.isCancellationRequested() ||
+            (run->agent->searchSkill && !run->agent->search->current())) return invalidContext();
         auto task = gateway.measure(std::move(wire));
         return task.thenOn(scheduler_, [budget](const pr::Result<TokenBudget>& value) { budget->emplace(value); });
     });

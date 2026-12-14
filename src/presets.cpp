@@ -50,7 +50,7 @@ QVector<AgentPreset> SessionService::presets() const
             const auto& id = item.id;
             if (id == "analysis" || id == "plan" || id == "skill-routing" || id == "delegated-review" ||
                 (id == "material-workflow" && receipts_ && !materialTools().isEmpty()) ||
-                (isSkillPreset(id) && !isWorkspaceSearchSkillPreset(id))) supported.append(item);
+                (isSkillPreset(id) && (!isWorkspaceSearchSkillPreset(id) || literalSkillTool()))) supported.append(item);
         }
     });
     if (reviewAvailable()) supported.append({"plan-review", tr("制定计划并审核")});
@@ -157,7 +157,8 @@ Task SessionService::generateWithSkill(QString id, QString preset, QString instr
 {
     const auto run = runs_.value(id);
     if (!output || !activeAgent(run) || run->agent->preset != preset || run->agent->textConsumed ||
-        !matchesSkillInstructions(preset, instructions) || !offers(preset)) return denied(tr("当前技能版本已失效。"));
+        isWorkspaceSearchSkillPreset(preset) || !matchesSkillInstructions(preset, instructions) || !offers(preset))
+        return denied(tr("当前技能版本已失效。"));
     run->agent->textConsumed = true;
     return featureCall(run, textRequest(*run->agent, cancel, instructions), std::move(delta),
         [this, preset, output, run](const GatewayReply& reply) {

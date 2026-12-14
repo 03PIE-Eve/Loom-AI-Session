@@ -125,7 +125,8 @@ public:
 
 class Literal final : public WorkspaceSearchToolPort {
 public:
-    ToolDescription describe() const override { return {workspaceSearchToolName, "literal", {{"name", workspaceSearchToolName}}}; }
+    QString generation = "literal";
+    ToolDescription describe() const override { return {workspaceSearchToolName, generation, {{"name", workspaceSearchToolName}}}; }
     pr::Task<void> execute(WorkspaceSearchAction, pr::CancellationToken, Update, std::shared_ptr<ToolReply>) override
     { return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, "Unexpected literal call")); }
     bool answer(const QString&, const QString&, bool) override { return false; }

@@ -20,6 +20,7 @@
 #include <loom_ai/action_receipts.hpp>
 #include <loom_ai/delegated_review.hpp>
 #include <loom_ai/workspace_files.hpp>
+#include <loom_ai/workspace_search_skill_session.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <QHash>
 #include <QSet>
@@ -39,7 +40,8 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::AgentContextPort, public ports::ReadArtifactSessionPort,
                              public ports::WorkspaceReadArtifactAuthorizationPort, public ports::PlanReviewSessionPort,
                              public ports::HistorySearchSessionPort, public ports::RetrySessionPort,
-                             public ports::AutoCompactionSessionPort {
+                             public ports::AutoCompactionSessionPort,
+                             public ports::WorkspaceSearchSkillSessionPort, public ports::WorkspaceSearchSkillModelPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -48,6 +50,9 @@ public:
     ports::Task setAutoTitle(bool) override;
     ports::AutoCompactionState autoCompaction(ports::ModelRoute) const override;
     ports::Task setAutoCompaction(QString, ports::ModelRoute, bool) override;
+    QString generation() const override;
+    ports::Task submitSkill(ports::SubmitIntent, QString) override;
+    ports::Task activate(ports::WorkspaceSearchSkillActivation, plugin_runtime::CancellationToken) override;
     std::unique_ptr<ports::SessionSubscription> subscribe(
         std::function<void(const ports::SessionSnapshot&)>) override;
     plugin_runtime::Task<void> command(ports::SessionCommand) override;
@@ -220,7 +225,7 @@ private:
     };
     ports::Task answerChecked(QString, QString, bool allow, bool retainOriginal);
     ports::Task submitChecked(ports::SubmitIntent, std::optional<HistoryWorkspaceReadReference> source,
-                              std::optional<RetryRecord> retry = {});
+                              std::optional<RetryRecord> retry = {}, std::optional<ports::ToolDescription> skill = {});
     void refreshRetries(bool agentChanged = false);
     bool retryServicesCurrent(const RetryRecord&) const;
     void revokeReadGrant();
@@ -261,6 +266,7 @@ private:
     void update(const std::shared_ptr<Run>&, ports::PublicUpdate);
     template<class Port> const Binding<Port>& searchService() const { return std::get<Binding<Port>>(searchServices_); }
     void searchChanged();
+    std::optional<ports::ToolDescription> literalSkillTool() const;
     bool beginSearch(const std::shared_ptr<Run>&, ports::GatewayRequest&);
     bool searchTools(ports::ModelStep&, ports::GatewayRequest&, AgentScope&) const;
     void collectSearchResult(const std::shared_ptr<Run>&);

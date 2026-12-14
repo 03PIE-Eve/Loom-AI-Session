@@ -87,8 +87,8 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                 ? owner.snapshot_.selectedWorkspaceId : intent.workspaceId;
         else if (team) submission.workspaceId = owner.snapshot_.selectedWorkspaceId;
         if (intent.search) {
-            submission.presetId = workspaceSearchPreset;
-            run->agent->preset = workspaceSearchPreset;
+            if (submission.presetId.isEmpty()) submission.presetId = workspaceSearchPreset;
+            run->agent->preset = submission.presetId;
             const auto& grant = *intent.search;
             for (const auto& item : owner.snapshot_.workspaces) {
                 if (item.id == grant.workspaceId && item.rootIdentity == grant.rootIdentity) {
@@ -213,7 +213,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                     self->run->admission = *known;
                     return self->accepted(*db);
                 }
-                if (input.presetId == workspaceSearchPreset) {
+                if (input.presetId == workspaceSearchPreset || input.workspaceSearchSkill) {
                     if (row->workspaceId != self->run->agent->directory.workspaceId)
                         throw std::runtime_error("The search workspace changed");
                     return self->commit(*db);
@@ -386,7 +386,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
 
     HistoryLane::Delivered commit(HistoryStore& db)
     {
-        if (submission.presetId == workspaceSearchPreset) {
+        if (submission.presetId == workspaceSearchPreset || submission.workspaceSearchSkill) {
             const auto& scope = run->agent->directory;
             if (!WorkspaceSearchAdmission::validScope(scope) ||
                 (submission.conversationId.isEmpty() && submission.workspaceId != scope.workspaceId) ||
@@ -458,6 +458,8 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             if (!active->admission.replayed) service.runs_.insert(active->admission.runId, active);
             service.replace(std::move(state));
             self->done.resolve();
+            if (self->submission.workspaceSearchSkill && self->context.cancel.isCancellationRequested())
+                active->stop.requestCancel();
             // Subscribers can retire an optional provider during publication.
             // Check after publishing and before dispatch, which verifies the route.
             if (self->retry && (self->context.cancel.isCancellationRequested() ||
@@ -474,7 +476,7 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
 }
 
 pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<HistoryWorkspaceReadReference> source,
-                                            std::optional<RetryRecord> retry)
+                                            std::optional<RetryRecord> retry, std::optional<ToolDescription> skill)
 {
     if (retiring() || switching_ || admission_ || rootChange_ || summaries_.busy) return invalid(tr("会话服务正忙。"));
     if (intent.text.trimmed().isEmpty() || intent.submissionId.isEmpty()) return invalid(tr("消息和提交标识不能为空。"));
@@ -491,7 +493,9 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
          (!intent.workspaceId.isEmpty() && intent.workspaceId != snapshot_.selectedWorkspaceId)))
         return invalid(tr("请在原会话和工作区内制定计划。"));
     const bool attachment = intent.file.has_value() || intent.document.has_value();
-    if (!intent.presetId.isEmpty() && (!intent.agent || intent.search || intent.image ||
+    if (isWorkspaceSearchSkillPreset(intent.presetId) != skill.has_value())
+        return invalid(tr("工作区检索审阅需要单独确认技能版本和目录。"));
+    if (!intent.presetId.isEmpty() && (!intent.agent || intent.search.has_value() != skill.has_value() || intent.image ||
         (attachment != (intent.presetId == "material-workflow")) ||
         (intent.presetId == "user-question" ? !questions_ : !offers(intent.presetId))))
         return invalid(tr("请重新选择可用的纯文本模式。"));
@@ -528,6 +532,12 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
     admittingSearch_ = intent.search.has_value();
     admittingExcerpt_ = source.has_value();
     auto job = std::make_shared<Admission>(*this, intent);
+    if (skill) {
+        auto& scope = *job->run->agent;
+        scope.searchSkill = std::make_shared<AgentScope::SearchSkill>();
+        scope.searchSkill->tool = *skill;
+        job->submission.workspaceSearchSkill = HistoryWorkspaceSearchSkillSelection{scope.directory, skill->generation};
+    }
     if (retry && intent.agent) job->retryBinding = retryAgentLifetime_.token();
     job->retry = std::move(retry);
     job->readSource = std::move(source);

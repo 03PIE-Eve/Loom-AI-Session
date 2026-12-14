@@ -367,7 +367,7 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
         ? run->agent->search->retainedRead() : std::nullopt;
     onDisk([this, admission, outcome, text = std::move(text), usage, references, directory, question = run->question,
             metadata = run->searchMetadata, artifact = run->artifact, route = run->titleRoute,
-            retained, retention = run->retainPermission,
+            retained, retention = run->retainPermission, searchSkill = run->agent && run->agent->searchSkill,
             permission = run->titlePermission](HistoryLane::Storage& db) {
         QString search;
         if (outcome == HistoryOutcome::Completed && !metadata.isEmpty()) {
@@ -384,7 +384,16 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
         const bool saved = question ? db->finishUserQuestion(question->scope, outcome, text, usage)
             : db->finish(admission.runId, admission.attemptId, outcome, text, references, usage, {}, search,
                          search.isEmpty() ? std::nullopt : artifact, original);
-        if (!saved)
+        if (!saved && searchSkill) {
+            // A root change or move may have atomically cancelled this run
+            // before the agent observed cancellation. Never revive its result.
+            bool cancelled = false;
+            for (const auto& turn : db->turns(admission.conversationId))
+                if (turn.runId == admission.runId && turn.status == "cancelled") cancelled = true;
+            if (!cancelled && !db->finish(admission.runId, admission.attemptId, HistoryOutcome::Failed,
+                                           tr("检索作用范围或已批准的结果已失效。")))
+                throw std::runtime_error("The workspace search skill is no longer active");
+        } else if (!saved)
             throw std::runtime_error("The active attempt changed before completion");
         std::optional<QString> prompt;
         if (route && outcome == HistoryOutcome::Completed && !permission.isCancellationRequested())

@@ -34,6 +34,12 @@ struct AgentScope {
     bool choiceMade = false, textConsumed = false;
     bool meter(qint64 inputTokens, qint64 outputTokens);
     std::shared_ptr<WorkspaceSearchAdmission> search;
+    struct SearchSkill {
+        ports::ToolDescription tool;
+        bool activated = false;
+        plugin_runtime::CancellationToken lifetime;
+    };
+    std::shared_ptr<SearchSkill> searchSkill;
     ports::WorkspaceSearchScope directory;
     bool calling = false;
     bool workflowRead = false;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiSession VERSION 0.7.0 LANGUAGES C CXX)
+project(LoomAiSession VERSION 0.8.0 LANGUAGES C CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PluginRuntime 0.4.0 EXACT CONFIG REQUIRED COMPONENTS QtPluginSdk)
-find_package(LoomAiContracts 2.6.0 CONFIG REQUIRED)
+find_package(LoomAiContracts 2.7.0 CONFIG REQUIRED)
 find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Core)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>" "$<$<COMPILE_LANGUAGE:CXX>:/permissive->")
 include(CTest)
@@ -21,7 +21,7 @@ target_link_libraries(loom_ai_session_storage PUBLIC loom_ai_history PluginRunti
 add_library(loom_ai_session_service STATIC src/catalog.cpp src/session_service.cpp src/activation.cpp src/enhancements.cpp
     src/history_search.cpp src/retries.cpp src/reminders.cpp src/read_artifacts.cpp src/plan_reviews.cpp
     src/workflow_material.cpp src/schedules.cpp src/scheduled_dispatch.cpp
-    src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/agent_context.cpp src/workspace_search_admission.cpp src/workspace_search.cpp
+    src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/agent_context.cpp src/workspace_search_admission.cpp src/workspace_search.cpp src/search_skill.cpp
     src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/workflows.cpp src/workflow_wire.cpp
     src/session_settings.cpp src/conversation_title.cpp src/goals.cpp src/goal_model.cpp src/goal_search.cpp)
 target_link_libraries(loom_ai_session_service PUBLIC loom_ai_session_storage)
@@ -40,6 +40,10 @@ if(BUILD_TESTING)
     add_executable(loom_ai_session_service_test tests/session_service.cpp)
     target_link_libraries(loom_ai_session_service_test PRIVATE loom_ai_session_service)
     add_test(NAME session.service COMMAND loom_ai_session_service_test)
+    add_executable(loom_ai_search_skill_test tests/search_skill.cpp)
+    target_link_libraries(loom_ai_search_skill_test PRIVATE loom_ai_session_service)
+    add_test(NAME session.search_skill COMMAND loom_ai_search_skill_test)
+    set_tests_properties(session.search_skill PROPERTIES TIMEOUT 30)
     add_executable(loom_ai_auto_compaction_test tests/auto_compaction.cpp)
     target_link_libraries(loom_ai_auto_compaction_test PRIVATE loom_ai_session_service)
     add_test(NAME session.auto_compaction COMMAND loom_ai_auto_compaction_test)
