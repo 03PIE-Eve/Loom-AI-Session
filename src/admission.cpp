@@ -1,4 +1,5 @@
 #include "session_service.hpp"
+#include "history_scope.hpp"
 #include "skill_route.hpp"
 #include <loom_ai/workspace_read_tool.hpp>
 #include <QCryptographicHash>
@@ -41,11 +42,14 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     std::optional<HistorySummary> expected;
     std::optional<HistorySummaryUpdate> update;
     std::optional<TeamTextDefinition> team;
+    const bool currentOnly;
+    const QByteArray historyApproval;
 
     Admission(SessionService& owner, const SubmitIntent& intent)
         : owner(owner), submission{intent.sessionId, intent.submissionId, intent.text,
                                  "vllm", intent.route.model, intent.route.endpoint},
-          request{intent.route, {}, run->stop.token()}, file(intent.file)
+          request{intent.route, {}, run->stop.token()}, file(intent.file),
+          currentOnly(intent.currentOnly), historyApproval(intent.historyApproval)
     {
         context.route = intent.route;
         context.automatic = true;
@@ -179,7 +183,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                         throw std::runtime_error("The search workspace changed");
                     return self->commit(*db);
                 }
-                if (input.presetId == "skill-routing" || input.presetId == "delegated-review" ||
+                if (self->currentOnly || input.presetId == "skill-routing" || input.presetId == "delegated-review" ||
                     input.presetId == "material-workflow" ||
                     isSkillPreset(input.presetId)) return self->commit(*db);
                 const auto eligible = self->history(*db);
@@ -197,6 +201,10 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         const auto& id = submission.conversationId;
         const auto turns = store.turns(id);
         expected = store.activeSummary(id);
+        const auto scope = historyApprovalFor(id, turns, expected);
+        if (!historyApproval.isEmpty() && historyApproval != scope)
+            throw std::runtime_error("历史问答已变化，请重新确认本轮范围。");
+        if (!scope.isEmpty() && historyApproval.isEmpty()) return false;
         if (expected && (expected->model != submission.model || expected->endpoint != submission.endpoint))
             throw std::runtime_error("现有摘要属于另一模型，请恢复原文或切回原模型。");
         for (const auto& turn : turns) {
@@ -326,6 +334,9 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
 {
     if (retiring() || switching_ || admission_ || rootChange_ || summaries_.busy) return invalid(tr("会话服务正忙。"));
     if (intent.text.trimmed().isEmpty() || intent.submissionId.isEmpty()) return invalid(tr("消息和提交标识不能为空。"));
+    if (!intent.historyApproval.isEmpty() && (intent.currentOnly || intent.sessionId.isEmpty() ||
+        intent.sessionId != snapshot_.selectedId || intent.historyApproval != snapshot_.historyApproval))
+        return invalid(tr("会话或历史授权已变化，请重新确认。"));
     const auto& route = intent.route;
     if (route.model.trimmed().isEmpty() || route.endpoint.trimmed().isEmpty() || !authorized(route))
         return invalid(tr("请确认当前模型和端点后重试。"));

@@ -1,4 +1,5 @@
 #include "session_service.hpp"
+#include "history_scope.hpp"
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
@@ -30,9 +31,12 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
     state.selectedId = selection;
     if (selection.isEmpty()) return state;
     state.goal = store.goal(selection);
-    if (const auto summary = store.activeSummary(selection)) state.active = summary->text;
+    const auto summary = store.activeSummary(selection);
+    if (summary) state.active = summary->text;
+    const auto turns = store.turns(selection);
+    state.historyApproval = historyApprovalFor(selection, turns, summary);
     QHash<QString, int> positions;
-    for (const auto& record : store.turns(selection)) {
+    for (const auto& record : turns) {
         SessionTurn turn;
         turn.runId = record.runId;
         turn.prompt = record.prompt;

@@ -226,11 +226,28 @@ void verify()
     image.image = SessionImage{"sample.jpg", QByteArray::fromHex("ffd8ff01ffd9"), "image/jpeg", "changed", route.endpoint};
     submit(image, false);
     image.image->approvedModel = route.model;
+    const auto beforeImage = view.historyApproval;
+    require(!beforeImage.isEmpty(), "File history has no consent scope");
     send(image);
     require(gateway->requests.last().image && gateway->requests.last().image->bytes == image.image->bytes &&
             gateway->requests.last().materials.isEmpty(), "Image missing or prior material resent");
-    send({sessionId, "last", "Follow-up", gateway->route});
+    require(gateway->requests.last().messages.size() == 1, "Sensitive history sent without approval");
+    SubmitIntent follow{sessionId, "last", "Follow-up", gateway->route};
+    follow.historyApproval = beforeImage;
+    submit(follow, false);
+    follow.historyApproval = view.historyApproval;
+    follow.currentOnly = true;
+    submit(follow, false);
+    follow.currentOnly = false;
+    send(follow);
+    require(gateway->requests.last().messages.size() > 1, "Approved history omitted");
     require(!gateway->requests.last().image && gateway->requests.last().materials.isEmpty(), "Prior attachment resent");
+    SubmitIntent selectedText{sessionId, "excerpt", "Explain the selection", gateway->route};
+    selectedText.currentOnly = true;
+    selectedText.document = SessionDocument{"excerpt.txt", "Public", route.model, route.endpoint};
+    send(selectedText);
+    require(gateway->requests.last().messages.size() == 1 && gateway->requests.last().materials.size() == 1 &&
+            gateway->requests.last().materials.first().text == "Public", "Excerpt leaked its parent answer");
 
     auto harness = std::make_shared<Harness>();
     auto agent = std::make_shared<Agent>();
