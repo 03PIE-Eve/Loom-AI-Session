@@ -1,0 +1,154 @@
+#include "agent_scope.hpp"
+#include <QCryptographicHash>
+#include <QJsonDocument>
+#include <QTextCodec>
+#include <QUuid>
+#include <algorithm>
+#include <limits>
+
+namespace loom_ai {
+using namespace ports;
+
+namespace {
+QString materialId(const QJsonObject& call)
+{
+    const auto function = call.value("function").toObject();
+    const auto args = QJsonDocument::fromJson(function.value("arguments").toString().toUtf8()).object();
+    return call.value("type") == "function" && function.value("name") == "read_material" && args.size() == 1
+        ? args.value("materialId").toString() : QString();
+}
+
+bool matches(const QStringList& ids, const QSet<QString>& expected)
+{
+    return ids.size() == expected.size() && QSet<QString>(ids.cbegin(), ids.cend()) == expected;
+}
+
+bool matches(const Material& snapshot, const QString& text)
+{
+    QTextCodec::ConverterState decoder;
+    const auto content = QTextCodec::codecForName("UTF-8")->toUnicode(snapshot.bytes.constData(), snapshot.bytes.size(), &decoder);
+    return !decoder.invalidChars && !decoder.remainingChars && !content.contains(QChar::Null) && content == text;
+}
+}
+
+const Material* AgentScope::material(const QString& id) const
+{
+    for (const auto& item : materials) if (!id.isEmpty() && item.id == id) return &item;
+    return nullptr;
+}
+
+bool AgentScope::accepts(const ModelStep& step) const
+{
+    if (calling || completed_ || step.cancel.isCancellationRequested() || step.tools.size() != tools.size() ||
+        step.continuation.size() != prefix_.size() + calls_.size()) return false;
+    for (int i = 0; i < tools.size(); ++i) {
+        const auto& frozen = tools[i];
+        const auto& current = step.tools[i];
+        if (current.name != frozen.name || current.function != frozen.function ||
+            current.generation != frozen.generation) return false;
+    }
+    for (int i = 0; i < prefix_.size(); ++i)
+        if (step.continuation.at(i) != prefix_.at(i)) return false;
+    auto refs = references_;
+    for (int i = 0; i < calls_.size(); ++i) {
+        const auto call = calls_.at(i).toObject();
+        const auto wire = call.value("id").toString();
+        const auto item = material(materialId(call));
+        const auto reply = step.continuation.at(prefix_.size() + i).toObject();
+        if (!item || !checked_.contains(wire) || reply.size() != 3 || reply.value("role") != "tool" ||
+            reply.value("tool_call_id") != wire || !reply.value("content").isString() ||
+            !matches(*item, reply.value("content").toString())) return false;
+        refs.insert(item->id);
+    }
+    return matches(step.referencedMaterials, refs);
+}
+
+bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 inputTokens, qint64 outputTokens)
+{
+    if (step.cancel.isCancellationRequested() || inputTokens < 0 || outputTokens < 0 ||
+        inputTokens > std::numeric_limits<qint64>::max() - usage.totalTokens ||
+        outputTokens > std::numeric_limits<qint64>::max() - usage.totalTokens - inputTokens) return false;
+    QSet<QString> wires;
+    for (const auto& entry : reply.toolCalls) {
+        const auto call = entry.toObject();
+        const auto wire = call.value("id").toString();
+        if (wire.isEmpty() || wires.contains(wire) || tools.isEmpty() || !material(materialId(call))) return false;
+        wires.insert(wire);
+    }
+    ++usage.completedCalls;
+    if (inputTokens || outputTokens) ++usage.reportedCalls;
+    usage.inputTokens += inputTokens;
+    usage.outputTokens += outputTokens;
+    usage.totalTokens += inputTokens + outputTokens;
+    reads_.clear();
+    reserved_.clear();
+    checked_.clear();
+    references_ = QSet<QString>(step.referencedMaterials.cbegin(), step.referencedMaterials.cend());
+    prefix_ = step.continuation;
+    calls_ = reply.toolCalls;
+    completed_ = calls_.isEmpty();
+    if (completed_) finalText_ = reply.text;
+    else prefix_.append(QJsonObject{{"role", "assistant"}, {"content", reply.text}, {"tool_calls", calls_}});
+    return true;
+}
+
+bool AgentScope::finalReply(const AgentReply& reply) const
+{
+    return completed_ && !calling && reply.text == finalText_ && matches(reply.references, references_);
+}
+
+QString AgentScope::reserve(const QString& action, const Material& metadata)
+{
+    const auto snapshot = material(metadata.id);
+    if (!snapshot || calling || used_.contains(action) || action.isEmpty() || !metadata.bytes.isEmpty() ||
+        snapshot->name != metadata.name || snapshot->sha256 != metadata.sha256 ||
+        QCryptographicHash::hash(snapshot->bytes, QCryptographicHash::Sha256).toHex() != metadata.sha256) return {};
+    for (const auto& entry : calls_) {
+        const auto call = entry.toObject();
+        const auto wire = call.value("id").toString();
+        if (reserved_.contains(wire) || materialId(call) != metadata.id) continue;
+        const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        used_.insert(action);
+        reserved_.insert(wire);
+        reads_.insert(action, {metadata.id, wire, ticket});
+        return ticket;
+    }
+    return {};
+}
+
+QString AgentScope::approval(const QString& action) const
+{
+    const auto read = reads_.constFind(action);
+    if (read == reads_.cend() || read->approved) return {};
+    const auto file = material(read->id);
+    if (!file) return {};
+    return QStringLiteral("%1（%2）\nSHA-256 %3\n%4 · %5").arg(file->name, file->id,
+                        QString::fromLatin1(file->sha256), baseline.route.model, baseline.route.endpoint);
+}
+
+bool AgentScope::decide(const QString& action, bool allow)
+{
+    const auto read = reads_.find(action);
+    if (read == reads_.end() || read->approved) return false;
+    if (allow) read->approved = true;
+    else reads_.erase(read);
+    return true;
+}
+
+std::optional<Material> AgentScope::checkout(const QString& action, const QString& ticket)
+{
+    const auto read = reads_.find(action);
+    if (read == reads_.end() || !read->approved || read->ticket != ticket) return {};
+    const auto file = material(read->id);
+    if (!file) return {};
+    checked_.insert(read->wire);
+    reads_.erase(read);
+    return *file;
+}
+
+void AgentScope::discard(const QString& action, const QString& ticket)
+{
+    const auto read = reads_.find(action);
+    if (read != reads_.end() && read->ticket == ticket) reads_.erase(read);
+}
+}

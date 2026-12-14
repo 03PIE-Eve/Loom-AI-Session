@@ -145,6 +145,7 @@ void SessionService::publish()
 {
     if (retiring()) return;
     ++snapshot_.revision;
+    snapshot_.agentAvailable = agent_ && harness_;
     // Observers can detach themselves or open a new view from this callback.
     const auto values = snapshot_;
     const auto listeners = observers_;
@@ -167,7 +168,12 @@ void SessionService::replace(ViewState state)
     for (auto& turn : state.turns) {
         if (turn.running) {
             const auto run = runs_.value(turn.runId);
-            if (run) turn.answer = run->draft;
+            if (!run) continue;
+            turn.answer = run->draft;
+            if (!run->stop.token().isCancellationRequested() && !run->finishing) {
+                turn.pendingActionId = run->pendingAction;
+                turn.pendingActionSummary = run->pendingSummary;
+            }
         }
     }
     snapshot_ = std::move(state);
@@ -195,27 +201,33 @@ Task SessionService::command(SessionCommand command)
     return done.task();
 }
 
+void SessionService::stream(const std::shared_ptr<Run>& run, const QString& delta)
+{
+    if (retiring() || run->finishing || run->stop.token().isCancellationRequested()) return;
+    run->draft += delta;
+    if (snapshot_.selectedId != run->admission.conversationId) return;
+    for (auto& turn : snapshot_.turns) {
+        if (turn.runId != run->admission.runId) continue;
+        turn.answer = run->draft;
+        publish();
+        break;
+    }
+}
+
 void SessionService::dispatch(const std::shared_ptr<Run>& run, GatewayRequest request)
 {
     if (retiring() || run->stop.token().isCancellationRequested()) {
         settle(run, HistoryOutcome::Cancelled, {});
         return;
     }
+    if (run->agent) return startAgent(run, std::move(request));
     auto reply = std::make_shared<std::optional<pr::Result<GatewayReply>>>();
     auto called = gateway_.invoke([this, request = std::move(request), run, reply](GatewayPort& gateway) mutable {
         if (retiring() || request.cancel.isCancellationRequested())
             return pr::failedTask(pr::makeError(pr::ErrorCode::OperationCancelled, "Cancelled before dispatch"));
         if (!sameRoute(gateway.current(), request.route)) return invalid(tr("模型设置已变更。"));
         auto task = gateway.generate(std::move(request), [this, run](QString delta) {
-            if (retiring() || run->finishing || run->stop.token().isCancellationRequested()) return;
-            run->draft += delta;
-            if (snapshot_.selectedId != run->admission.conversationId) return;
-            for (auto& turn : snapshot_.turns) {
-                if (turn.runId != run->admission.runId) continue;
-                turn.answer = run->draft;
-                publish();
-                break;
-            }
+            stream(run, delta);
         });
         // Keep the committed gateway lease until the typed reply is consumed.
         return task.thenOn(scheduler_, [reply](const pr::Result<GatewayReply>& result) { reply->emplace(result); });
@@ -271,8 +283,9 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
         usage.completedCalls += preparation.completedCalls;
     }
     const auto admission = run->admission;
-    onDisk([this, admission, outcome, text = std::move(text), usage](HistoryLane::Storage& db) {
-        if (!db->finish(admission.runId, admission.attemptId, outcome, text, {}, usage))
+    const auto references = outcome == HistoryOutcome::Completed ? run->references : QStringList{};
+    onDisk([this, admission, outcome, text = std::move(text), usage, references](HistoryLane::Storage& db) {
+        if (!db->finish(admission.runId, admission.attemptId, outcome, text, references, usage))
             throw std::runtime_error("The active attempt changed before completion");
         return [this, admission, state = catalog_.read(*db)] {
             runs_.remove(admission.runId);

@@ -103,6 +103,53 @@ public:
     }
 };
 
+class Harness final : public HarnessPort {
+public:
+    QVector<ToolDescription> tools() const override
+    {
+        return {{"read_material", "generation", {{"name", "read_material"}}}};
+    }
+    pr::Task<void> execute(const RunInput&, ToolAction, Update, std::shared_ptr<ToolReply>) override
+    {
+        return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, "Unexpected dispatch"));
+    }
+    bool answer(const QString&, const QString&, bool) override { return false; }
+};
+
+class Agent final : public AgentPort {
+public:
+    RunInput input;
+    Delta stream;
+    Update update;
+    std::shared_ptr<AgentReply> reply;
+    pr::Promise<void> done;
+    std::optional<bool> decision;
+    pr::Task<void> start(RunInput current, Delta delta, Update sink, std::shared_ptr<AgentReply> output) override
+    {
+        input = std::move(current);
+        stream = std::move(delta);
+        update = std::move(sink);
+        reply = std::move(output);
+        decision.reset();
+        done = pr::Promise<void>();
+        update({"agent.model.1", "progress", "Starting"});
+        return done.task();
+    }
+    bool answer(const QString& run, const QString& action, bool allow) override
+    {
+        if (input.runId != run || action != "action" || decision) return false;
+        decision = allow;
+        return true;
+    }
+    void finish(AgentReply final)
+    {
+        *reply = final;
+        stream = {};
+        update = {};
+        done.resolve();
+    }
+};
+
 void verify()
 {
     QTemporaryDir temp;
@@ -330,6 +377,115 @@ void verify()
             gateway->requests.last().materials.isEmpty(), "Image missing or prior material resent");
     send({sessionId, "last", "Follow-up", gateway->route});
     require(!gateway->requests.last().image && gateway->requests.last().materials.isEmpty(), "Prior attachment resent");
+
+    auto harness = std::make_shared<Harness>();
+    auto agent = std::make_shared<Agent>();
+    auto harnessBinding = kernel.services().stage<HarnessPort>({harnessKey}, harness).value();
+    auto agentBinding = kernel.services().stage<AgentPort>({agentKey}, agent).value();
+    SubmitIntent enhanced = file;
+    enhanced.route = gateway->route;
+    enhanced.submissionId = "enhanced";
+    enhanced.agent = true;
+    submit(enhanced, false);
+    require(agentBinding.publish().hasValue() && harnessBinding.publish().hasValue(), "Cannot bind agent and harness");
+    until([&] { return view.agentAvailable; }, "Missing enhanced mode");
+    const auto model = kernel.services().find<ModelPort>({modelKey}).value();
+    const auto source = kernel.services().find<MaterialSourcePort>({materialSourceKey}).value();
+    auto decide = [&](const QString& action, bool allow, bool ok) {
+        wait(lookup().value().invoke([&](SessionPort& session) {
+            return session.answer(agent->input.runId, action, allow);
+        }), ok);
+    };
+    auto ask = [&](ModelStep step, std::shared_ptr<ModelReply> output) {
+        return model.invoke([&, step, output](ModelPort& port) {
+            return port.generate(step, agent->stream, output);
+        });
+    };
+    auto checkout = [&](const QString& ticket, bool success) {
+        require(source.withService([&](MaterialSourcePort& port) {
+            const auto item = port.checkout(agent->input.runId, "action", ticket);
+            require(item.hasValue() == success && (!success || item.value().bytes == files->data),
+                    "Ticket scope or bytes invalid");
+        }).hasValue(), "Material source unavailable");
+    };
+    for (bool allowed : {false, true}) {
+        enhanced.submissionId = allowed ? "allow" : "deny";
+        auto count = gateway->requests.size();
+        submit(enhanced);
+        until([&] { return agent->input.runId == view.turns.last().runId; }, "Agent did not receive admitted run");
+        require(view.turns.last().agent && agent->input.snapshots.size() == 1 &&
+                agent->input.snapshots.first().bytes.isEmpty(), "Unapproved bytes reached Agent");
+        const auto metadata = agent->input.snapshots.first();
+        const auto live = agent->input.runId;
+        const auto output = std::make_shared<ModelReply>();
+        ModelStep step{live, {}, harness->tools(), {}, agent->input.cancel};
+        auto pending = ask(step, output);
+        until([&] { return gateway->requests.size() == count + 1; }, "First agent model call missing");
+        require(gateway->requests.last().materialIds == QStringList{metadata.id} &&
+                gateway->requests.last().materials.isEmpty() && gateway->requests.last().tools.size() == 1,
+                "Material disclosed before approval or missing tool");
+        const auto arguments = QString::fromUtf8(QJsonDocument(QJsonObject{{"materialId", metadata.id}}).toJson(QJsonDocument::Compact));
+        QJsonObject call{{"id", "wire"}, {"type", "function"},
+                         {"function", QJsonObject{{"name", "read_material"}, {"arguments", arguments}}}};
+        gateway->stream = {};
+        gateway->reply.resolve(GatewayReply{"", 10, 3, false, {call}});
+        wait(pending);
+        QString ticket;
+        require(source.withService([&](MaterialSourcePort& port) {
+            auto reserved = port.prepare(live, "action", metadata);
+            if (reserved.hasValue()) ticket = reserved.value();
+        }).hasValue() && !ticket.isEmpty(), "No material reservation");
+        checkout(ticket, false);
+        agent->update({"action", "approval_requested", "Untrusted label"});
+        until([&] { return view.turns.last().pendingActionId == "action"; }, "Approval not visible");
+        require(view.turns.last().pendingActionSummary.contains(QString::fromLatin1(metadata.sha256)) &&
+                !view.turns.last().pendingActionSummary.contains("Untrusted"), "Approval used unverified scope");
+        observer.reset();
+        subscribe();
+        require(view.turns.last().pendingActionId == "action", "Reopening lost pending approval");
+        decide("stale", allowed, false);
+        decide("action", allowed, true);
+        decide("action", allowed, false);
+        require(agent->decision && *agent->decision == allowed, "Decision not delivered");
+        checkout(ticket, allowed);
+        checkout(ticket, false);
+        if (!allowed) {
+            agent->done.reject(pr::makeError(pr::ErrorCode::InvalidArgument, "Denied"));
+            until([&] { return !view.busy; }, "Denial never completed");
+            require(!view.turns.last().error.isEmpty() && view.turns.last().references.isEmpty() &&
+                    gateway->requests.size() == count + 1, "Denied report leaked reference");
+            continue;
+        }
+        step.continuation = {QJsonObject{{"role", "assistant"}, {"tool_calls", output->toolCalls}, {"content", output->text}},
+                             QJsonObject{{"role", "tool"}, {"tool_call_id", "wire"}, {"content", QString::fromUtf8(files->data)}}};
+        wait(ask(step, output), false);
+        step.referencedMaterials.append(metadata.id);
+        pending = ask(step, output);
+        until([&] { return gateway->requests.size() == count + 2; }, "Verified continuation not forwarded");
+        require(gateway->requests.last().continuation == step.continuation, "Continuation changed");
+        gateway->stream("Result");
+        gateway->respond("Result");
+        wait(pending);
+        agent->finish({output->text, step.referencedMaterials});
+        until([&] { return !view.busy; }, "Agent did not finish");
+        command({SessionAction::Select, {}});
+        command({SessionAction::Select, sessionId});
+        const auto turn = view.turns.last();
+        require(turn.answer == "Result" && turn.events.size() >= 3 && turn.pendingActionId.isEmpty() &&
+                turn.references == step.referencedMaterials && turn.inputTokens == 21 && turn.outputTokens == 9 &&
+                turn.materialName == "file.txt" && turn.agent, "Reopened report or accounting missing");
+    }
+    enhanced.submissionId = "cancel";
+    submit(enhanced);
+    until([&] { return agent->input.runId == view.turns.last().runId; }, "Agent did not start");
+    wait(lookup().value().invoke([&](SessionPort& port) { return port.cancel(agent->input.runId); }));
+    require(agent->input.cancel.isCancellationRequested(), "Agent did not receive cancellation");
+    agent->finish({"late", {}});
+    until([&] { return !view.busy; }, "Cancelled agent remained busy");
+    require(view.turns.last().cancelled && view.turns.last().answer != "late", "Late reply won");
+    require(agentBinding.retire().hasValue() && harnessBinding.retire().hasValue(), "Agent retirement failed");
+    until([&] { return !view.agentAvailable; }, "Enhanced mode remained active");
+    send({sessionId, "direct", "Plain chat", gateway->route});
     command({SessionAction::SetWorkspaceRoot, scoped, {}});
     require(view.workspaces.first().rootIdentity.isEmpty(), "Workspace root was not cleared");
     require(fileService.retire().hasValue(), "Files retirement failed");

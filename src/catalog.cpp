@@ -22,22 +22,40 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         if (!filter.isEmpty() && !conversation.title.contains(filter, Qt::CaseInsensitive)
             && !matches.contains(conversation.id)) continue;
         state.sessions.append({conversation.id, conversation.title, conversation.workspaceId,
-                               conversation.pinned, conversation.archived});
+                               conversation.pinned, conversation.archived, conversation.sourceConversationId});
     }
     state.selectedId = selection;
     if (selection.isEmpty()) return state;
     if (const auto summary = store.activeSummary(selection)) state.active = summary->text;
+    QHash<QString, int> positions;
     for (const auto& record : store.turns(selection)) {
         SessionTurn turn;
         turn.runId = record.runId;
         turn.prompt = record.prompt;
+        turn.agent = record.mode == "agent";
+        turn.model = record.model;
+        turn.endpoint = record.endpoint;
+        if (!record.materials.isEmpty()) turn.materialName = record.materials.first().name;
+        if (record.image) turn.materialName = record.image->name;
         turn.running = record.status == "running" || record.status == "cancelling";
         turn.cancelled = record.status == "cancelled" || record.status == "interrupted";
         if (record.status == "failed") turn.error = record.text;
         else turn.answer = record.text;
         if (record.status == "interrupted") turn.error = tr("上次运行已中断。");
         state.busy |= turn.running;
+        positions.insert(turn.runId, state.turns.size());
         state.turns.append(turn);
+    }
+    for (const auto& event : store.eventsAfter(selection, 0)) {
+        const int index = positions.value(event.runId, -1);
+        if (index < 0) continue;
+        auto& turn = state.turns[index];
+        if (event.kind == "reference") turn.references.append(event.text);
+        else if (event.kind == "model_usage") {
+            const auto usage = QJsonDocument::fromJson(event.text.toUtf8()).object();
+            turn.inputTokens = usage.value("inputTokens").toVariant().toLongLong();
+            turn.outputTokens = usage.value("outputTokens").toVariant().toLongLong();
+        } else if (!event.updateId.isEmpty()) turn.events.append({event.updateId, event.kind, event.text});
     }
     return state;
 }

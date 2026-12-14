@@ -2,7 +2,9 @@
 
 #include "history_lane.hpp"
 #include "history_location.hpp"
+#include "agent_scope.hpp"
 #include <loom_ai/compaction.hpp>
+#include <loom_ai/material_source.hpp>
 #include <loom_ai/workspace_files.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <QHash>
@@ -10,7 +12,8 @@
 
 namespace loom_ai {
 
-class SessionService final : public QObject, public ports::SessionPort, public ports::SessionSummaryPort {
+class SessionService final : public QObject, public ports::SessionPort, public ports::SessionSummaryPort,
+                             public ports::ModelPort, public ports::MaterialSourcePort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -20,6 +23,13 @@ public:
     plugin_runtime::Task<void> command(ports::SessionCommand) override;
     plugin_runtime::Task<void> submit(ports::SubmitIntent) override;
     plugin_runtime::Task<void> cancel(QString runId) override;
+    plugin_runtime::Task<void> answer(QString runId, QString actionId, bool allow) override;
+    void agent(std::optional<plugin_runtime::ServiceRef<ports::AgentPort>>);
+    void harness(std::optional<plugin_runtime::ServiceRef<ports::HarnessPort>>);
+    plugin_runtime::Task<void> generate(ports::ModelStep, ports::Delta, std::shared_ptr<ports::ModelReply>) override;
+    plugin_runtime::Result<QString> prepare(const QString&, const QString&, const ports::Material&) override;
+    plugin_runtime::Result<ports::Material> checkout(const QString&, const QString&, const QString&) override;
+    void discard(const QString&, const QString&, const QString&) override;
     void strategy(std::optional<plugin_runtime::ServiceRef<ports::CompactionPort>>);
     void files(std::optional<plugin_runtime::ServiceRef<ports::WorkspaceFilesPort>>);
     std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::SummarySnapshot&)>) override;
@@ -36,6 +46,9 @@ private:
         HistoryAdmission admission;
         plugin_runtime::CancellationSource stop;
         QString draft;
+        QStringList references;
+        std::shared_ptr<AgentScope> agent;
+        QString pendingAction, pendingSummary;
         ModelUsage preparation;
         bool finishing = false;
     };
@@ -54,6 +67,12 @@ private:
     plugin_runtime::Task<void> writeSummary(std::optional<HistorySummary>);
     plugin_runtime::Task<void> changeRoot(ports::SessionCommand);
     void dispatch(const std::shared_ptr<Run>&, ports::GatewayRequest);
+    void stream(const std::shared_ptr<Run>&, const QString&);
+    void enhancedChanged();
+    QVector<ports::ToolDescription> materialTools() const;
+    bool activeAgent(const std::shared_ptr<Run>&) const;
+    void startAgent(const std::shared_ptr<Run>&, ports::GatewayRequest);
+    void update(const std::shared_ptr<Run>&, ports::PublicUpdate);
     void settle(const std::shared_ptr<Run>&, HistoryOutcome, QString, ModelUsage = {});
     void closeWhenIdle();
     bool retiring() const;
@@ -75,6 +94,9 @@ private:
     int pending_ = 0;
     std::shared_ptr<plugin_runtime::CancellationSource> admission_;
     bool preparingSummary_ = false, reading_ = false;
+    bool admittingAgent_ = false;
+    std::optional<plugin_runtime::ServiceRef<ports::AgentPort>> agent_;
+    std::optional<plugin_runtime::ServiceRef<ports::HarnessPort>> harness_;
     ports::SessionSnapshot snapshot_;
     QVector<std::weak_ptr<Observer>> observers_;
     QHash<QString, std::shared_ptr<Run>> runs_;

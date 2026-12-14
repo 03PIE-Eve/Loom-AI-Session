@@ -42,13 +42,22 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!provided.hasValue()) return pr::failedTask(provided.error());
         auto summary = context.provide<SessionSummaryPort>({sessionSummaryKey}, session);
         if (!summary.hasValue()) return pr::failedTask(summary.error());
+        auto model = context.provide<ModelPort>({modelKey}, session);
+        if (!model.hasValue()) return pr::failedTask(model.error());
+        auto source = context.provide<MaterialSourcePort>({materialSourceKey}, session);
+        if (!source.hasValue()) return pr::failedTask(source.error());
+        const auto agent = bindOptional<AgentPort>(context, agentKey, session, &SessionService::agent);
+        if (!agent.hasValue()) return pr::failedTask(agent.error());
+        const auto harness = bindOptional<HarnessPort>(context, harnessKey, session, &SessionService::harness);
+        if (!harness.hasValue()) return pr::failedTask(harness.error());
         const auto strategy = bindOptional<CompactionPort>(context, compactionKey, session, &SessionService::strategy);
         if (!strategy.hasValue()) return pr::failedTask(strategy.error());
         const auto files = bindOptional<WorkspaceFilesPort>(context, workspaceFilesKey, session, &SessionService::files);
         if (!files.hasValue()) return pr::failedTask(files.error());
         return effect.value().ready();
     }, {pr::ServiceRequirement::of<GatewayPort>({gatewayKey})},
-       {pr::ServiceOutput::of<SessionPort>({sessionKey}), pr::ServiceOutput::of<SessionSummaryPort>({sessionSummaryKey})});
+       {pr::ServiceOutput::of<SessionPort>({sessionKey}), pr::ServiceOutput::of<SessionSummaryPort>({sessionSummaryKey}),
+        pr::ServiceOutput::of<ModelPort>({modelKey}), pr::ServiceOutput::of<MaterialSourcePort>({materialSourceKey})});
     const auto child = root.inject(publisher);
     return child.hasValue() ? pr::completedTask() : pr::failedTask(child.error());
 }

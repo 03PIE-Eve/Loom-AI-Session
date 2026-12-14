@@ -49,6 +49,10 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         context.automatic = true;
         context.question = intent.text;
         context.cancel = owner.admission_->token();
+        if (intent.agent) {
+            submission.mode = "agent";
+            run->agent = std::make_shared<AgentScope>();
+        }
         if (intent.sessionId.isEmpty())
             submission.workspaceId = intent.workspaceId.isEmpty() && owner.snapshot_.selectedId.isEmpty()
                 ? owner.snapshot_.selectedWorkspaceId : intent.workspaceId;
@@ -62,6 +66,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     void release()
     {
         owner.admission_.reset();
+        owner.admittingAgent_ = false;
         owner.reading_ = false;
         if (owner.preparingSummary_) {
             owner.preparingSummary_ = false;
@@ -107,7 +112,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             if (content.toUtf8() != text->utf8) return self->fail(tr("资料需要使用 UTF-8 编码。"));
             const auto name = QFileInfo(grant.relativeFile).fileName();
             self->submission.materials.append({name, text->utf8, true, grant.approvedEndpoint});
-            self->request.materials.append({name, content, grant.approvedEndpoint});
+            if (!self->run->agent) self->request.materials.append({name, content, grant.approvedEndpoint});
             self->load();
         });
     }
@@ -116,7 +121,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     {
         if (owner.retiring() || context.cancel.isCancellationRequested() || !owner.authorized(request.route))
             return fail(tr("本次发送已失效。"));
-        const bool automatic = owner.strategy_.has_value() && !file && !submission.image;
+        const bool automatic = owner.strategy_.has_value() && !file && !submission.image && !run->agent;
         owner.onDisk([self = shared_from_this(), automatic](HistoryLane::Storage& db) -> HistoryLane::Delivered {
             if (!db) throw std::runtime_error("History is not open");
             auto& input = self->submission;
@@ -147,7 +152,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         for (const auto& turn : turns) {
             if (turn.status == "running" || turn.status == "cancelling")
                 throw std::runtime_error("请先等待当前回答完成。");
-            if (turn.status != "completed" || turn.mode != "direct") continue;
+            if (turn.status != "completed" || (turn.mode != "direct" && turn.mode != "agent")) continue;
             if (turn.endpoint != submission.endpoint || turn.provider != submission.provider)
                 throw std::runtime_error("模型端点已更改，请新建会话，原历史不会发送到新端点。");
             context.turns.append({turn.runId, turn.prompt, turn.text});
@@ -214,6 +219,18 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         run->admission = db.submit(submission, update, [this] {
             return context.cancel.isCancellationRequested() || owner.lifetime_.isCancellationRequested();
         });
+        if (file && !run->admission.replayed) {
+            // Material IDs are minted by the owner transaction, never by the UI.
+            for (const auto& turn : db.turns(run->admission.conversationId)) {
+                if (turn.runId != run->admission.runId) continue;
+                for (const auto& item : turn.materials) {
+                    if (run->agent) {
+                        run->agent->materials.append({item.materialId, item.name, item.content, item.sha256});
+                        request.materialIds.append(item.materialId);
+                    } else run->references.append(item.materialId);
+                }
+            }
+        }
         return accepted(db);
     }
 
@@ -240,6 +257,10 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
     const auto& route = intent.route;
     if (route.model.trimmed().isEmpty() || route.endpoint.trimmed().isEmpty() || !authorized(route))
         return invalid(tr("请确认当前模型和端点后重试。"));
+    if (intent.agent && (!agent_ || !harness_ || intent.image))
+        return invalid(tr("增强模式需要 Agent 和 Harness，图片仅支持直接问答。"));
+    if (intent.agent && intent.file && materialTools().isEmpty())
+        return invalid(tr("请启用 Materials 后再交给智能体读取。"));
     if (intent.image && (!route.imageInputEnabled || intent.file || intent.image->approvedEndpoint != route.endpoint ||
                          intent.image->approvedModel != route.model))
         return invalid(tr("请为当前模型确认一张图片。"));
@@ -248,6 +269,7 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
                         intent.file->digest.size() != 64))
         return invalid(tr("请通过 Files 重新选择并批准文件。"));
     admission_ = std::make_shared<pr::CancellationSource>();
+    admittingAgent_ = intent.agent;
     auto job = std::make_shared<Admission>(*this, intent);
     if (intent.file) job->read();
     else job->load();

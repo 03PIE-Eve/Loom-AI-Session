@@ -1,0 +1,232 @@
+#include "session_service.hpp"
+#include <algorithm>
+#include <stdexcept>
+
+namespace loom_ai {
+namespace pr = plugin_runtime;
+using namespace ports;
+
+namespace {
+Task denied(const QString& reason)
+{
+    return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, reason.toStdString()));
+}
+
+bool sameTools(const QVector<ToolDescription>& expected, const QVector<ToolDescription>& offered)
+{
+    return expected.size() == offered.size() &&
+           std::equal(expected.cbegin(), expected.cend(), offered.cbegin(), [](const auto& a, const auto& b) {
+               return a.name == b.name && a.generation == b.generation && a.function == b.function;
+           });
+}
+}
+
+void SessionService::agent(std::optional<pr::ServiceRef<AgentPort>> port)
+{
+    agent_ = std::move(port);
+    enhancedChanged();
+}
+
+void SessionService::harness(std::optional<pr::ServiceRef<HarnessPort>> port)
+{
+    harness_ = std::move(port);
+    enhancedChanged();
+}
+
+void SessionService::enhancedChanged()
+{
+    if (!agent_ || !harness_) {
+        if (admission_ && admittingAgent_) admission_->requestCancel();
+        for (const auto& run : runs_) if (run->agent) run->stop.requestCancel();
+    }
+    publish();
+}
+
+QVector<ToolDescription> SessionService::materialTools() const
+{
+    QVector<ToolDescription> tools;
+    if (!harness_) return {};
+    const auto status = harness_->withService([&](HarnessPort& harness) {
+        for (const auto& tool : harness.tools()) {
+            if (tool.name == "read_material" && !tool.generation.isEmpty() && tool.function.value("name") == tool.name)
+                tools.append(tool);
+        }
+    });
+    if (!status.hasValue() || tools.size() != 1) return {};
+    return tools;
+}
+
+bool SessionService::activeAgent(const std::shared_ptr<Run>& run) const
+{
+    return run && run->agent && !run->finishing && !retiring() && agent_ && harness_ &&
+           !run->stop.token().isCancellationRequested() && authorized(run->agent->baseline.route);
+}
+
+void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest baseline)
+{
+    auto& scope = *run->agent;
+    scope.baseline = std::move(baseline);
+    if (!activeAgent(run)) return settle(run, HistoryOutcome::Cancelled, {});
+    if (!scope.materials.isEmpty()) {
+        scope.tools = materialTools();
+        if (scope.tools.isEmpty()) return settle(run, HistoryOutcome::Failed, tr("材料读取工具已停用。"));
+    }
+    RunInput input{run->admission.runId, scope.baseline.messages.last().text,
+                   scope.baseline.materialIds, {}, run->stop.token()};
+    for (const auto& item : scope.materials) input.snapshots.append({item.id, item.name, {}, item.sha256});
+    auto answer = std::make_shared<AgentReply>();
+    auto pending = agent_->invoke([this, run, input, answer](AgentPort& agent) {
+        if (!activeAgent(run)) return denied(tr("本次运行的授权已失效。"));
+        return agent.start(input, [this, run](const QString& delta) { stream(run, delta); },
+                           [this, run](const PublicUpdate& event) { update(run, event); }, answer);
+    });
+    pending.thenOn(scheduler_, [this, run, answer](const pr::Result<void>& status) {
+        const auto& scope = *run->agent;
+        if (retiring() || run->stop.token().isCancellationRequested() ||
+            (!status.hasValue() && status.error().code == pr::ErrorCode::OperationCancelled))
+            return settle(run, HistoryOutcome::Cancelled, run->draft, scope.usage);
+        if (!status.hasValue())
+            return settle(run, HistoryOutcome::Failed, QString::fromStdString(status.error().message), scope.usage);
+        if (!scope.finalReply(*answer))
+            return settle(run, HistoryOutcome::Failed, tr("智能体返回的报告与已验证的模型结果不符。"), scope.usage);
+        run->references = answer->references;
+        settle(run, HistoryOutcome::Completed, answer->text, scope.usage);
+    });
+}
+
+Task SessionService::generate(ModelStep step, Delta delta, std::shared_ptr<ModelReply> output)
+{
+    const auto run = runs_.value(step.runId);
+    if (!output || !activeAgent(run) || !run->agent->accepts(step))
+        return denied(tr("模型输入与本次运行或已批准的工具结果不符。"));
+    auto& scope = *run->agent;
+    if (!scope.tools.isEmpty() && !sameTools(scope.tools, materialTools()))
+        return denied(tr("材料读取工具已经变更。"));
+    scope.calling = true;
+    auto request = scope.baseline;
+    request.tools = scope.tools;
+    request.continuation = step.continuation;
+    request.cancel = step.cancel;
+    auto reply = std::make_shared<std::optional<pr::Result<GatewayReply>>>();
+    auto task = gateway_.invoke([this, request = std::move(request), delta, reply](GatewayPort& gateway) mutable {
+        if (retiring() || request.cancel.isCancellationRequested()) return denied(tr("模型步骤已取消。"));
+        auto pending = gateway.generate(std::move(request), delta);
+        return pending.thenOn(scheduler_, [reply](const pr::Result<GatewayReply>& value) { reply->emplace(value); });
+    });
+    pr::Promise<void> done;
+    task.thenOn(scheduler_, [this, run, step = std::move(step), output, reply, done](const pr::Result<void>& status) {
+        auto& scope = *run->agent;
+        scope.calling = false;
+        if (!status.hasValue()) done.reject(status.error());
+        else if (*reply && !(*reply)->hasValue()) done.reject((*reply)->error());
+        else if (!*reply || (*reply)->value().cancelled || !activeAgent(run) || step.cancel.isCancellationRequested())
+            done.reject(pr::makeError(pr::ErrorCode::OperationCancelled, "Agent generation cancelled"));
+        else {
+            const auto& response = (*reply)->value();
+            const ModelReply result{response.text, response.toolCalls};
+            if (!scope.record(step, result, response.inputTokens, response.outputTokens)) {
+                done.reject(pr::makeError(pr::ErrorCode::AbiProtocol, "Unverified model action"));
+                return;
+            }
+            *output = result;
+            done.resolve();
+        }
+    });
+    return done.task();
+}
+
+pr::Result<QString> SessionService::prepare(const QString& id, const QString& action, const Material& metadata)
+{
+    const auto run = runs_.value(id);
+    if (activeAgent(run) && sameTools(run->agent->tools, materialTools())) {
+        const auto ticket = run->agent->reserve(action, metadata);
+        if (!ticket.isEmpty()) return pr::Result<QString>::success(ticket);
+    }
+    return pr::Result<QString>::failure(pr::makeError(pr::ErrorCode::InvalidArgument, "Unverified material action"));
+}
+
+pr::Result<Material> SessionService::checkout(const QString& id, const QString& action, const QString& ticket)
+{
+    const auto run = runs_.value(id);
+    if (activeAgent(run) && sameTools(run->agent->tools, materialTools())) {
+        const auto item = run->agent->checkout(action, ticket);
+        if (item) return pr::Result<Material>::success(*item);
+    }
+    return pr::Result<Material>::failure(pr::makeError(pr::ErrorCode::InvalidArgument, "Material approval expired"));
+}
+
+void SessionService::discard(const QString& id, const QString& action, const QString& ticket)
+{
+    const auto run = runs_.value(id);
+    if (run && run->agent) run->agent->discard(action, ticket);
+}
+
+void SessionService::update(const std::shared_ptr<Run>& run, PublicUpdate event)
+{
+    if (!activeAgent(run) || event.id.isEmpty() || event.id.startsWith("session.decision/") ||
+        event.kind.startsWith("decision_")) return;
+    if (event.kind == "approval_requested") {
+        // Never display an approval scope supplied by the requesting agent.
+        event.text = run->agent->approval(event.id);
+        if (event.text.isEmpty()) {
+            run->stop.requestCancel();
+            return;
+        }
+    }
+    onDisk([this, run, event = std::move(event)](HistoryLane::Storage& db) {
+        const auto inserted = db->appendPublicEvent(run->admission.runId, event.id, event.kind, event.text);
+        return [this, run, event, inserted, state = catalog_.read(*db)] {
+            if (!inserted) return;
+            if (event.kind == "approval_requested" && activeAgent(run)) {
+                run->pendingAction = event.id;
+                run->pendingSummary = event.text;
+            }
+            replace(state);
+        };
+    }, [this, run](const QString& reason) {
+        run->stop.requestCancel();
+        snapshot_.error = reason;
+        publish();
+    });
+}
+
+Task SessionService::answer(QString id, QString action, bool allow)
+{
+    const auto run = runs_.value(id);
+    if (!run || !run->agent || action.isEmpty() || action != run->pendingAction ||
+        snapshot_.selectedId != run->admission.conversationId) return denied(tr("审批已失效。"));
+    if (!activeAgent(run) || run->agent->approval(action) != run->pendingSummary) {
+        run->stop.requestCancel();
+        return denied(tr("审批范围或模型设置已变更。"));
+    }
+    const auto summary = run->pendingSummary;
+    run->pendingAction.clear();
+    run->pendingSummary.clear();
+    for (auto& turn : snapshot_.turns) {
+        if (turn.runId != id) continue;
+        turn.pendingActionId.clear();
+        turn.pendingActionSummary.clear();
+    }
+    publish();
+    pr::Promise<void> done;
+    onDisk([this, id, action, allow, summary, run, done](HistoryLane::Storage& db) {
+        if (run->stop.token().isCancellationRequested() || !db->appendPublicEvent(id, "session.decision/" + action,
+                allow ? "decision_allowed" : "decision_denied", summary)) throw std::runtime_error("Approval expired");
+        return [this, run, id, action, allow, done, state = catalog_.read(*db)] {
+            bool accepted = false;
+            if (activeAgent(run) && run->agent->decide(action, allow)) {
+                const auto result = agent_->withService([&](AgentPort& agent) { accepted = agent.answer(id, action, allow); });
+                accepted &= result.hasValue();
+            }
+            if (!accepted) run->stop.requestCancel();
+            replace(state);
+            if (accepted) done.resolve();
+            else done.reject(pr::makeError(pr::ErrorCode::InvalidArgument, "Approval is no longer active"));
+        };
+    }, [run, done](const QString& reason) {
+        run->stop.requestCancel();
+        done.reject(pr::makeError(pr::ErrorCode::ConfigIo, reason.toStdString()));
+    });
+    return done.task();
+}
+}
