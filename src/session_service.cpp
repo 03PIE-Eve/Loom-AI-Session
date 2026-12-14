@@ -71,6 +71,7 @@ Task SessionService::stop()
         invalidateSearch();
         readLifetime_.requestCancel();
         reviewLifetime_.requestCancel();
+        retryAgentLifetime_.requestCancel();
         revokeReadGrant();
         invalidatePreview();
         if (admission_) admission_->requestCancel();
@@ -188,6 +189,7 @@ void SessionService::replace(ViewState state)
     archived_ = state.archived;
     reviewRecord_ = std::move(state.review);
     readArtifacts_ = std::move(state.readArtifacts);
+    retryRecords_ = std::move(state.retryRecords);
     if (state.selectedId != summaries_.sessionId || state.active != summaries_.activeText || state.busy)
         invalidatePreview();
     summaries_.sessionId = state.selectedId;
@@ -207,6 +209,7 @@ void SessionService::replace(ViewState state)
     }
     goal_ = state.goal;
     snapshot_ = std::move(state);
+    refreshRetries();
     publish();
     publishSummary();
     if (!retiring()) {

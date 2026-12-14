@@ -42,7 +42,8 @@ public:
     std::function<void(QString)> stream;
     pr::Promise<GatewayReply> reply;
 
-    ModelRoute current() const override { return route; }
+    mutable int routeReads = 0;
+    ModelRoute current() const override { ++routeReads; return route; }
     pr::Task<GatewayReply> generate(GatewayRequest request, std::function<void(QString)> delta) override
     {
         requests.append(std::move(request));
@@ -106,9 +107,10 @@ public:
 
 class Harness final : public HarnessPort {
 public:
+    QString materialGeneration = "generation";
     QVector<ToolDescription> tools() const override
     {
-        return {{"read_material", "generation", {{"name", "read_material"}}}};
+        return {{"read_material", materialGeneration, {{"name", "read_material"}}}};
     }
     pr::Task<void> execute(const RunInput&, ToolAction, Update, std::shared_ptr<ToolReply>) override
     {

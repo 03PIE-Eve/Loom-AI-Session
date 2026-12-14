@@ -50,7 +50,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         if (record.hasWorkspaceReadArtifact) state.readArtifacts.append(turn.runId);
         turn.running = record.status == "running" || record.status == "cancelling";
         turn.cancelled = record.status == "cancelled" || record.status == "interrupted";
-        if (record.status == "failed") turn.error = record.text;
+        if (record.status == "failed") turn.error = record.text.trimmed().isEmpty() ? tr("本轮执行失败。") : record.text;
         else turn.answer = record.text;
         if (record.status == "interrupted") turn.error = tr("上次运行已中断。");
         state.busy |= turn.running;
@@ -87,6 +87,8 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
             state.busy = true;
         }
     }
+    if (!state.busy && !state.archived)
+        state.retryRecords = retryRecordsFor(state.details.historyId, selection, state.selectedWorkspaceId, turns);
     for (const auto& event : store.eventsAfter(selection, 0)) {
         const int index = positions.value(event.runId, -1);
         if (index < 0) continue;

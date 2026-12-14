@@ -32,6 +32,7 @@ std::optional<QJsonArray> continuation(const HistoryUserQuestion& record)
 void SessionService::questions(Binding<UserQuestionPort> provider)
 {
     questions_ = std::move(provider);
+    refreshRetries(true);
     if (!questions_) {
         for (const auto& run : runs_) if (run->question) run->stop.requestCancel();
     }

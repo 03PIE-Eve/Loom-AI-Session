@@ -4,6 +4,7 @@
 #include "history_location.hpp"
 #include "agent_scope.hpp"
 #include "goal_state.hpp"
+#include "retries.hpp"
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/agent_presets.hpp>
 #include <loom_ai/agent_context.hpp>
@@ -22,6 +23,7 @@
 #include <QHash>
 #include <QTimer>
 #include <tuple>
+#include <type_traits>
 
 namespace loom_ai {
 
@@ -34,7 +36,7 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort,
                              public ports::AgentContextPort, public ports::ReadArtifactSessionPort,
                              public ports::WorkspaceReadArtifactAuthorizationPort, public ports::PlanReviewSessionPort,
-                             public ports::HistorySearchSessionPort {
+                             public ports::HistorySearchSessionPort, public ports::RetrySessionPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -47,6 +49,8 @@ public:
     ports::Task search(ports::HistoryQuery, plugin_runtime::CancellationToken, std::shared_ptr<ports::HistoryResults>) override;
     ports::Task openHit(QString historyId, QString resultId, int index) override;
     ports::Task releaseIndex() override;
+    QVector<ports::RetryOffer> retries() const override;
+    ports::Task retry(QByteArray token, QString requestId, ports::ModelRoute route) override;
     plugin_runtime::Task<void> submit(ports::SubmitIntent) override;
     plugin_runtime::Task<void> cancel(QString runId) override;
     plugin_runtime::Task<void> answer(QString runId, QString actionId, bool allow) override;
@@ -125,6 +129,10 @@ public:
     template<class Port> void bindSearch(Binding<Port> value)
     {
         std::get<Binding<Port>>(searchServices_) = std::move(value);
+        if constexpr (std::is_same_v<Port, ports::AgentPresetPort>) {
+            snapshot_.presets = presets();
+            refreshRetries(true);
+        }
         searchChanged();
     }
     void strategy(std::optional<plugin_runtime::ServiceRef<ports::CompactionPort>>);
@@ -142,6 +150,7 @@ private:
     using SummaryObserver = std::function<void(const ports::SummarySnapshot&)>;
     struct ViewState : ports::SessionSnapshot {
         QString active;
+        QVector<RetryRecord> retryRecords;
         QStringList readArtifacts;
         bool archived = false;
         ports::SessionDetailsSnapshot details;
@@ -204,7 +213,10 @@ private:
         ports::ModelRoute route;
     };
     ports::Task answerChecked(QString, QString, bool allow, bool retainOriginal);
-    ports::Task submitChecked(ports::SubmitIntent, std::optional<HistoryWorkspaceReadReference> source);
+    ports::Task submitChecked(ports::SubmitIntent, std::optional<HistoryWorkspaceReadReference> source,
+                              std::optional<RetryRecord> retry = {});
+    void refreshRetries(bool agentChanged = false);
+    bool retryServicesCurrent(const RetryRecord&) const;
     void revokeReadGrant();
     QString readOriginal(const ports::WorkspaceReadArtifactKey&);
     bool readAvailable() const;
@@ -293,6 +305,10 @@ private:
     plugin_runtime::CancellationSource titlePermission_;
     plugin_runtime::CancellationSource searchLifetime_;
     std::optional<SearchPage> searchPage_;
+    QVector<RetryRecord> retryRecords_;
+    QVector<ports::RetryOffer> retryOffers_;
+    std::optional<QVector<ports::ToolDescription>> retryTools_;
+    plugin_runtime::CancellationSource retryAgentLifetime_;
     int pending_ = 0;
     std::shared_ptr<plugin_runtime::CancellationSource> admission_;
     bool preparingSummary_ = false, reading_ = false;
