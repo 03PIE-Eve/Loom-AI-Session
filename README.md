@@ -10,6 +10,7 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 ## 可选功能
 
+- 通过 `loom.ai.session.history-search` 搜索本地提问和已完成的回答。可按归档状态和工作区筛选。搜索词最长 128 个 UTF-16 代码单元，每次最多返回 100 条命中。相关性排序使用内存索引，短于三个字符的查询或索引不可用时按字面检索，优先显示最近的消息。搜索不会向模型发送内容。
 - 启用 Compaction 后可预览并应用摘要。纯文本会话保留至少一轮完整问答，超出模型预算时可自动压缩更早的问答。停用后仍可发送短消息和恢复原文。
 - 启用 Files 后可绑定工作区根目录并为当前提问选择一份 UTF-8 文件。会话服务按已确认的模型、端点、目录身份和文件摘要读取内容。模型启用图片输入时也可以单独附一张 PNG 或 JPEG 图片。
 - 附件只随本轮发送。历史中含附件、图片或工作区检索时，用户可单独批准既往问答文本，也可只发本轮。服务在受理时核对历史范围，已过期的批准不能用于新内容。引用回答节录只发选区和当前提问。包含附件的会话暂不生成新摘要。
@@ -20,7 +21,7 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 ## 构建
 
-在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Loom SDK 0.4.0、Qt 5.15.2 和 LoomAiContracts 2.3。项目无需检出其他插件的私有源码。
+在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Loom SDK 0.4.0、Qt 5.15.2 和 LoomAiContracts 2.4.0 或更高的兼容版本。项目无需检出其他插件的私有源码。
 
 ```powershell
 cmake --preset msvc-release

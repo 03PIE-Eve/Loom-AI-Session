@@ -65,6 +65,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!questions.hasValue()) return pr::failedTask(questions.error());
         auto details = context.provide<SessionDetailsPort>({sessionDetailsKey}, session);
         if (!details.hasValue()) return pr::failedTask(details.error());
+        auto historySearch = context.provide<HistorySearchSessionPort>({historySearchSessionKey}, session);
+        if (!historySearch.hasValue()) return pr::failedTask(historySearch.error());
         auto titles = context.provide<TitleSessionPort>({titleSessionKey}, session);
         if (!titles.hasValue()) return pr::failedTask(titles.error());
         auto goals = context.provide<GoalSessionPort>({goalSessionKey}, session);
@@ -151,6 +153,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<PlanningPort>({planningKey}), pr::ServiceOutput::of<SkillModelPort>({skillModelKey}),
         pr::ServiceOutput::of<SkillRoutingPort>({skillRoutingKey}), pr::ServiceOutput::of<UserQuestionModelPort>({userQuestionModelKey}),
         pr::ServiceOutput::of<SessionDetailsPort>({sessionDetailsKey}), pr::ServiceOutput::of<WorkflowSessionPort>({workflowSessionKey}),
+        pr::ServiceOutput::of<HistorySearchSessionPort>({historySearchSessionKey}),
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
         pr::ServiceOutput::of<WorkflowMaterialPort>({workflowMaterialKey}),

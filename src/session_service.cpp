@@ -68,6 +68,7 @@ Task SessionService::stop()
         workflowView_.observers.clear();
         goalView_.observers.clear();
         titlePermission_.requestCancel();
+        invalidateSearch();
         readLifetime_.requestCancel();
         reviewLifetime_.requestCancel();
         revokeReadGrant();
@@ -115,6 +116,7 @@ Task SessionService::openDirectory(QString directory, bool initial)
     if (!initial && location_.choiceFile.isEmpty()) return invalid(tr("当前实例已指定历史目录。"));
     pr::Promise<void> done;
     switching_ = true;
+    invalidateSearch();
     revokeReadGrant();
     if (!initial) {
         titlePermission_.requestCancel();
