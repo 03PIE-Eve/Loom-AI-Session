@@ -4,6 +4,7 @@
 #include <loom_ai/workspace_read_tool.hpp>
 #include <QCryptographicHash>
 #include <QFileInfo>
+#include <QThread>
 #include <algorithm>
 #include <stdexcept>
 
@@ -48,6 +49,10 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     std::optional<TeamTextDefinition> team;
     const bool currentOnly;
     const QByteArray historyApproval;
+    bool measured = false, allowsHistoryText = false;
+    bool measuring = false, acceptingMeasures = false;
+    int measuredPrefix = -1;
+    QString measuredSummary;
 
     Admission(SessionService& owner, const SubmitIntent& intent)
         : owner(owner), submission{intent.sessionId, intent.submissionId, intent.text,
@@ -59,6 +64,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         context.automatic = true;
         context.question = intent.text;
         context.cancel = owner.admission_->token();
+        measured = owner.admittingAutomatic_ && owner.measured_.has_value();
         if (intent.sessionId.isEmpty() && !intent.agent && owner.autoTitle_) {
             submission.allowAutomaticTitle = true;
             run->titleRoute = intent.route;
@@ -108,6 +114,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     {
         owner.admission_.reset();
         owner.admittingAgent_ = false;
+        owner.admittingAutomatic_ = false;
         owner.admittingSearch_ = false;
         owner.admittingExcerpt_ = false;
         owner.reading_ = false;
@@ -165,7 +172,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     {
         if (owner.retiring() || context.cancel.isCancellationRequested() || !owner.authorized(request.route))
             return fail(tr("本次发送已失效。"));
-        const bool automatic = owner.strategy_.has_value() && submission.materials.isEmpty() && !submission.image && !run->agent;
+        const bool automatic = owner.admittingAutomatic_;
         owner.onDisk([self = shared_from_this(), automatic](HistoryLane::Storage& db) -> HistoryLane::Delivered {
             if (!db) throw std::runtime_error("History is not open");
             auto& input = self->submission;
@@ -187,6 +194,14 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                 self->request.messages.append({"user", input.prompt});
                 return self->accepted(*db);
             }
+            if (input.conversationId.isEmpty() && self->measured) {
+                // A repeat delivery of the first turn must not remeasure an attachment.
+                if (const auto known = db->priorSubmission(input)) {
+                    self->run->admission = *known;
+                    return self->accepted(*db);
+                }
+                return [self] { self->prepare(); };
+            }
             if (!input.conversationId.isEmpty()) {
                 const auto row = db->conversation(input.conversationId);
                 if (!row || row->archived) throw std::runtime_error("Select an active conversation");
@@ -203,11 +218,12 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                         throw std::runtime_error("The search workspace changed");
                     return self->commit(*db);
                 }
+                if (self->currentOnly && self->measured) return [self] { self->prepare(); };
                 if (self->currentOnly || input.presetId == "skill-routing" || input.presetId == "delegated-review" ||
                     input.presetId == "material-workflow" ||
                     isSkillPreset(input.presetId)) return self->commit(*db);
                 const auto eligible = self->history(*db);
-                if (automatic && eligible && self->context.turns.size() - self->context.covered >= 2)
+                if (automatic && eligible && (self->measured || self->context.turns.size() - self->context.covered >= 2))
                     return [self] { self->prepare(); };
             }
             return self->commit(*db);
@@ -224,7 +240,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         const auto scope = historyApprovalFor(id, turns, expected);
         if (!historyApproval.isEmpty() && historyApproval != scope)
             throw std::runtime_error("历史问答已变化，请重新确认本轮范围。");
-        if (!scope.isEmpty() && historyApproval.isEmpty()) return false;
+        if (!scope.isEmpty() && historyApproval.isEmpty()) return measured; // Current prompt only.
         if (expected && (expected->model != submission.model || expected->endpoint != submission.endpoint))
             throw std::runtime_error("现有摘要属于另一模型，请恢复原文或切回原模型。");
         for (const auto& turn : turns) {
@@ -245,22 +261,96 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             }
         }
         if (expected && !context.covered) throw std::runtime_error("摘要对应的问答已失效，请恢复原文。");
-        const auto text = contextTextTurns(turns, submission);
+        allowsHistoryText = measured && !historyApproval.isEmpty();
+        const auto text = contextTextTurns(turns, submission, allowsHistoryText, measured);
         return text && text->size() == context.turns.size();
+    }
+
+    bool automaticCurrent() const
+    {
+        if (owner.retiring() || !owner.admittingAutomatic_ || !owner.autoRoute_) return false;
+        // Reading the live route can revoke this admission, even when the
+        // requested model and endpoint have returned to their initial values.
+        return owner.authorized(request.route) && owner.automaticAvailable() &&
+               measured == owner.measured_.has_value() && !context.cancel.isCancellationRequested();
+    }
+
+    Task measure(int covered, const QString& summary, bool minimum, pr::CancellationToken cancel,
+                 std::shared_ptr<TokenBudget> output)
+    {
+        if (!acceptingMeasures || measuring || !output || cancel.isCancellationRequested() || !automaticCurrent())
+            return invalid(tr("本次计量已失效。"));
+        const bool original = covered == context.covered && summary == context.activeText;
+        const bool candidate = covered > context.covered && covered < context.turns.size() &&
+            !summary.trimmed().isEmpty() && summary.size() <= 8192 && summary.isValidUtf16();
+        if (minimum ? (covered != 0 || !summary.isEmpty()) : (!original && !candidate))
+            return invalid(tr("计量范围无效。"));
+
+        // Copy the frozen request, including only the current approved input.
+        // Neither the policy plugin nor its callback gets the request bytes.
+        auto probe = request;
+        probe.cancel = cancel;
+        if (minimum) {
+            if (!context.turns.isEmpty()) probe.messages = summaryMessages({context.turns.last()}, 0, {});
+        } else probe.messages = summaryMessages(context.turns, covered, summary);
+        probe.messages.append({"user", context.question});
+        measuring = true;
+        measuredPrefix = -1;
+        auto response = std::make_shared<std::optional<pr::Result<TokenBudget>>>();
+        ++owner.pending_; // Drain even if a provider returns before its measurement.
+        auto task = owner.gateway_.invoke([probe = std::move(probe), response, scheduler = owner.scheduler_]
+                                         (GatewayPort& gateway) mutable {
+            return gateway.measure(std::move(probe)).thenOn(scheduler, [response](const pr::Result<TokenBudget>& result) {
+                response->emplace(result);
+            });
+        });
+        pr::Promise<void> done;
+        task.thenOn(owner.scheduler_, [self = shared_from_this(), response, cancel, output, done, minimum,
+                                       covered, summary](const pr::Result<void>& status) {
+            self->measuring = false;
+            if (!self->acceptingMeasures || cancel.isCancellationRequested() || !self->automaticCurrent())
+                done.reject(pr::makeError(pr::ErrorCode::OperationCancelled, "计量许可已撤销。"));
+            else if (!status.hasValue()) done.reject(status.error());
+            else if (!*response || !(*response)->hasValue() || (*response)->value().promptTokens <= 0 ||
+                     (*response)->value().contextLimit <= 0)
+                done.reject(pr::makeError(pr::ErrorCode::InvalidArgument, "无法统计本次完整输入，草稿已保留。"));
+            else {
+                if (!minimum) {
+                    self->measuredPrefix = covered;
+                    self->measuredSummary = summary;
+                }
+                *output = (*response)->value();
+                done.resolve();
+            }
+            --self->owner.pending_;
+            self->owner.closeWhenIdle();
+        });
+        return done.task();
     }
 
     void prepare()
     {
-        if (!owner.strategy_ || owner.retiring() || !owner.authorized(request.route))
+        if (!automaticCurrent())
             return fail(tr("压缩服务或模型已变更，请重新发送。"));
         owner.preparingSummary_ = true;
         owner.summaries_.busy = true;
         auto result = std::make_shared<CompactionResult>();
-        auto task = owner.strategy_->invoke([input = context, result](CompactionPort& strategy) {
+        acceptingMeasures = measured;
+        auto task = measured ? owner.measured_->invoke([input = context, result, weak = weak_from_this()]
+                                    (MeasuredCompactionPort& strategy) {
+            return strategy.prepareMeasured(input, [weak](int covered, QString summary, bool minimum,
+                                                pr::CancellationToken cancel, std::shared_ptr<TokenBudget> output) {
+                const auto self = weak.lock();
+                if (!self || QThread::currentThread() != self->owner.thread())
+                    return invalid(tr("本次计量已失效。"));
+                return self->measure(covered, summary, minimum, cancel, std::move(output));
+            }, result);
+        }) : owner.strategy_->invoke([input = context, result](CompactionPort& strategy) {
             return strategy.prepare(input, result);
         });
         owner.publishSummary();
         task.thenOn(owner.scheduler_, [self = shared_from_this(), result](const pr::Result<void>& status) {
+            self->acceptingMeasures = false;
             if (!status.hasValue()) return self->fail(QString::fromStdString(status.error().message));
             self->prepared(*result);
         });
@@ -268,8 +358,11 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
 
     void prepared(const CompactionResult& result)
     {
-        if (owner.retiring() || context.cancel.isCancellationRequested() || !owner.authorized(request.route))
+        if (!automaticCurrent())
             return fail(tr("正在准备的会话已失效。"));
+        if (measured && (measuring || measuredPrefix != (result.text.isEmpty() ? context.covered : result.covered) ||
+            measuredSummary != (result.text.isEmpty() ? context.activeText : result.text)))
+            return fail(tr("待提交的上下文尚未完整计量。"));
         if (!result.text.isEmpty()) {
             const int count = result.covered;
             if (count <= context.covered || count >= context.turns.size() || result.text.trimmed().isEmpty() ||
@@ -281,7 +374,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             HistorySummary replacement{id, context.turns[count - 1].runId, result.text, submission.endpoint,
                                        submission.model, digest(id, context.turns, count)};
             update = HistorySummaryUpdate{replacement, expected, digest(id, context.turns, context.turns.size()),
-                                          false, contextCompactionInputDigest(submission)};
+                                          allowsHistoryText, contextCompactionInputDigest(submission)};
             context.covered = count;
             context.activeText = result.text;
             run->preparation = ModelUsage{{result.inputTokens, result.outputTokens, result.inputTokens + result.outputTokens},
@@ -429,6 +522,8 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
             return offer.token == retry->offer.token;
         }))) return invalid(tr("原任务或提供服务的插件已变化，请重新确认。"));
     admission_ = std::make_shared<pr::CancellationSource>();
+    admittingAutomatic_ = !retry && !intent.agent && autoRoute_ && automaticAvailable() &&
+        (measured_ || (!intent.currentOnly && !intent.sessionId.isEmpty() && !intent.file && !intent.document && !intent.image));
     admittingAgent_ = intent.agent;
     admittingSearch_ = intent.search.has_value();
     admittingExcerpt_ = source.has_value();

@@ -52,7 +52,11 @@ bool SessionService::retiring() const { return stopping_ || lifetime_.isCancella
 bool SessionService::authorized(const ModelRoute& expected) const
 {
     bool matches = false;
-    auto result = gateway_.withService([&](GatewayPort& gateway) { matches = sameRoute(gateway.current(), expected); });
+    auto result = gateway_.withService([&](GatewayPort& gateway) {
+        const auto current = gateway.current();
+        observeCompactionRoute(current);
+        matches = sameRoute(current, expected);
+    });
     return result.hasValue() && matches;
 }
 
@@ -68,6 +72,7 @@ Task SessionService::stop()
         workflowView_.observers.clear();
         goalView_.observers.clear();
         titlePermission_.requestCancel();
+        flushCompactionRevocations();
         invalidateSearch();
         readLifetime_.requestCancel();
         reviewLifetime_.requestCancel();
@@ -183,6 +188,7 @@ void SessionService::publish()
 
 void SessionService::replace(ViewState state)
 {
+    if (historyId_ != state.details.historyId) loadCompactionPolicy(state.details.historyId);
     if (snapshot_.selectedId != state.selectedId || snapshot_.selectedWorkspaceId != state.selectedWorkspaceId ||
         state.archived != archived_ || (readGrant_ && !state.readArtifacts.contains(readGrant_->reference.key.runId)))
         revokeReadGrant();

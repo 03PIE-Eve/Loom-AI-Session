@@ -39,6 +39,9 @@ class Gateway final : public GatewayPort {
 public:
     ModelRoute route{QStringLiteral("fixture"), QStringLiteral("http://127.0.0.1:8000/v1/chat/completions"), false, false, 1};
     QVector<GatewayRequest> requests;
+    QVector<GatewayRequest> measurements;
+    bool holdMeasure = false;
+    pr::Promise<TokenBudget> measured;
     std::function<void(QString)> stream;
     pr::Promise<GatewayReply> reply;
 
@@ -51,11 +54,12 @@ public:
         reply = pr::Promise<GatewayReply>();
         return reply.task();
     }
-    pr::Task<TokenBudget> measure(GatewayRequest) override
+    pr::Task<TokenBudget> measure(GatewayRequest input) override
     {
-        pr::Promise<TokenBudget> done;
-        done.resolve(TokenBudget{20, 8192});
-        return done.task();
+        measurements.append(std::move(input));
+        measured = pr::Promise<TokenBudget>();
+        if (!holdMeasure) measured.resolve(TokenBudget{20, 8192});
+        return measured.task();
     }
     void respond(QString text)
     {

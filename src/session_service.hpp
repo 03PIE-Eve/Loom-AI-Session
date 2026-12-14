@@ -6,6 +6,7 @@
 #include "goal_state.hpp"
 #include "retries.hpp"
 #include <loom_ai/compaction.hpp>
+#include <loom_ai/auto_compaction.hpp>
 #include <loom_ai/agent_presets.hpp>
 #include <loom_ai/agent_context.hpp>
 #include <loom_ai/material_source.hpp>
@@ -21,6 +22,7 @@
 #include <loom_ai/workspace_files.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <QHash>
+#include <QSet>
 #include <QTimer>
 #include <tuple>
 #include <type_traits>
@@ -36,13 +38,16 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort,
                              public ports::AgentContextPort, public ports::ReadArtifactSessionPort,
                              public ports::WorkspaceReadArtifactAuthorizationPort, public ports::PlanReviewSessionPort,
-                             public ports::HistorySearchSessionPort, public ports::RetrySessionPort {
+                             public ports::HistorySearchSessionPort, public ports::RetrySessionPort,
+                             public ports::AutoCompactionSessionPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
     plugin_runtime::Task<void> stop();
     bool autoTitle() const override { return autoTitle_; }
     ports::Task setAutoTitle(bool) override;
+    ports::AutoCompactionState autoCompaction(ports::ModelRoute) const override;
+    ports::Task setAutoCompaction(QString, ports::ModelRoute, bool) override;
     std::unique_ptr<ports::SessionSubscription> subscribe(
         std::function<void(const ports::SessionSnapshot&)>) override;
     plugin_runtime::Task<void> command(ports::SessionCommand) override;
@@ -136,6 +141,7 @@ public:
         searchChanged();
     }
     void strategy(std::optional<plugin_runtime::ServiceRef<ports::CompactionPort>>);
+    void measuredStrategy(Binding<ports::MeasuredCompactionPort>);
     void files(std::optional<plugin_runtime::ServiceRef<ports::WorkspaceFilesPort>>);
     std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::SummarySnapshot&)>) override;
     plugin_runtime::Task<void> preview(QString, QString, ports::ModelRoute) override;
@@ -230,6 +236,10 @@ private:
 
     void publish();
     void loadTitlePolicy();
+    void loadCompactionPolicy(const QString&);
+    void flushCompactionRevocations() const;
+    void observeCompactionRoute(const ports::ModelRoute&) const;
+    bool automaticAvailable() const;
     void requestTitle(HistoryAdmission, ports::ModelRoute, QString, plugin_runtime::CancellationToken);
     void replace(ViewState);
     bool authorized(const ports::ModelRoute&) const;
@@ -302,6 +312,10 @@ private:
     bool switching_ = false, stopping_ = false, closing_ = false;
     int scheduleClaims_ = 0;
     bool autoTitle_ = false;
+    QString historyId_;
+    mutable std::optional<ports::ModelRoute> autoRoute_;
+    mutable QHash<QString, quint64> autoRevisions_;
+    mutable QSet<QString> revokedAuto_;
     plugin_runtime::CancellationSource titlePermission_;
     plugin_runtime::CancellationSource searchLifetime_;
     std::optional<SearchPage> searchPage_;
@@ -312,6 +326,7 @@ private:
     int pending_ = 0;
     std::shared_ptr<plugin_runtime::CancellationSource> admission_;
     bool preparingSummary_ = false, reading_ = false;
+    bool admittingAutomatic_ = false;
     bool admittingAgent_ = false;
     std::optional<plugin_runtime::ServiceRef<ports::AgentPort>> agent_;
     std::optional<plugin_runtime::ServiceRef<ports::HarnessPort>> harness_;
@@ -344,6 +359,7 @@ private:
     QVector<std::weak_ptr<Observer>> observers_;
     QHash<QString, std::shared_ptr<Run>> runs_;
     std::optional<plugin_runtime::ServiceRef<ports::CompactionPort>> strategy_;
+    Binding<ports::MeasuredCompactionPort> measured_;
     std::optional<plugin_runtime::ServiceRef<ports::WorkspaceFilesPort>> files_;
     ports::SummarySnapshot summaries_;
     QVector<std::weak_ptr<SummaryObserver>> summaryObservers_;

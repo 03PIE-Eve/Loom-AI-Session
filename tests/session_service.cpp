@@ -178,6 +178,12 @@ void verify()
             "Applied summary ignored");
     wait(summaries.invoke([&](SessionSummaryPort& port) { return port.restore(sessionId); }));
     require(summary.activeText.isEmpty(), "Active summary did not clear");
+    auto policy = kernel.services().find<AutoCompactionSessionPort>({autoCompactionSessionKey}).value();
+    wait(policy.invoke([&](AutoCompactionSessionPort& port) {
+        const auto scope = port.autoCompaction(route);
+        require(scope.supported && !scope.enabled, "Automatic compaction must be opt-in");
+        return port.setAutoCompaction(scope.historyId, route, true);
+    }));
     SubmitIntent third{sessionId, "s3", "Third prompt", route};
     send(third);
     require(strategy->requests.size() == 2 && strategy->requests.last().automatic &&
