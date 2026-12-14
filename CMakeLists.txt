@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiSession VERSION 0.1.0 LANGUAGES C CXX)
+project(LoomAiSession VERSION 0.2.0 LANGUAGES C CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PluginRuntime 0.4.0 EXACT CONFIG REQUIRED COMPONENTS QtPluginSdk)
-find_package(LoomAiContracts 2.0 CONFIG REQUIRED)
+find_package(LoomAiContracts 2.1 CONFIG REQUIRED)
 find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Core)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>" "$<$<COMPILE_LANGUAGE:CXX>:/permissive->")
 include(CTest)
@@ -28,17 +28,7 @@ target_link_libraries(loom_ai_session_service PUBLIC loom_ai_session_storage)
 plugin_runtime_add_qt_plugin(loom_ai_session SOURCE src/plugin.cpp
     MODULE_ID org.loom.ai.session PLUGIN_ID loom.ai.session MODULE_VERSION ${PROJECT_VERSION} DATA_UNINSTALL)
 target_link_libraries(loom_ai_session PRIVATE loom_ai_session_service)
-include("${PluginRuntime_DIR}/WorkbenchHostReleaseContract.cmake")
-include("${PluginRuntime_DIR}/PluginRuntimeExtensionRelease.cmake")
-set(package "${CMAKE_CURRENT_BINARY_DIR}/loom_ai_session.pluginpkg")
-set(writer "${PluginRuntime_DIR}/WriteExtensionPackage.cmake")
-add_custom_command(OUTPUT "${package}"
-    COMMAND "${CMAKE_COMMAND}" "-DLIBRARY=$<TARGET_FILE:loom_ai_session>"
-        "-DPACKAGE_JSON=${CMAKE_CURRENT_SOURCE_DIR}/package.json" "-DREADME=${CMAKE_CURRENT_SOURCE_DIR}/README.md"
-        "-DWORKBENCH_VERSION=${WorkbenchHost_VERSION}" "-DWORKBENCH_CONTRACT=${WorkbenchHost_BUNDLE_CONTRACT}"
-        "-DOUTPUT=${package}" -P "${writer}"
-    DEPENDS loom_ai_session package.json README.md "${writer}" VERBATIM)
-plugin_runtime_add_extension_release(loom_ai_session_package PACKAGE "${package}")
+plugin_runtime_add_extension_package(loom_ai_session RELEASE PACKAGE_JSON package.json README README.md)
 if(BUILD_TESTING)
     add_executable(loom_ai_session_cleanup_test tests/local_data_uninstall.cpp)
     target_link_libraries(loom_ai_session_cleanup_test PRIVATE loom_ai_session_storage)
