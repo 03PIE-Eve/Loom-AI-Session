@@ -45,6 +45,7 @@ public:
     std::optional<WorkspaceSearchResult> receiptedLiteral() const;
     std::optional<WorkspaceQuerySearchResult> queryResult() const;
     std::optional<ports::WorkspaceSearchArtifactKey> artifactKey() const;
+    bool allowExtendedMatches(const ports::WorkspaceSearchArtifactKey&, const QString& generation) const;
     std::optional<RetainedWorkspaceRead> retainedRead() const;
 
     plugin_runtime::Result<ports::WorkspaceSearchTicket> prepare(const ports::WorkspaceSearchAction&, const QJsonArray& modelCalls);
@@ -101,6 +102,7 @@ private:
     void discard(const Action&, const QString& ticket);
     bool receiptMatches(const Action&, const QString& ticket, const QByteArray& scope) const;
     bool acceptBody(const QByteArray& body, const QByteArray& digest);
+    std::optional<ports::WorkspaceSearchArtifactKey> verifiedArtifactKey() const;
     std::optional<WorkspaceSearchResult> literalResult(Stage required) const;
 
     ports::WorkspaceSearchScope scope_;

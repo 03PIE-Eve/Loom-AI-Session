@@ -34,6 +34,9 @@ SessionService::SessionService(pr::ServiceRef<GatewayPort> gateway, HistoryLocat
     // at revocation, even when retirement is waiting for that very invocation.
     connect(&retirementCheck_, &QTimer::timeout, this, [this] {
         if (admission_ && directoryLifetime_.isCancellationRequested()) admission_->requestCancel();
+        for (const auto& run : std::as_const(runs_))
+            if (run->fileReview && (run->stop.token().isCancellationRequested() || !currentReview(*run->fileReview)))
+                run->fileReview->cancel();
         if (retiring()) stop();
     });
     connect(&presetCheck_, &QTimer::timeout, this, &SessionService::refreshPresets);
@@ -77,13 +80,18 @@ Task SessionService::stop()
         invalidateSearch();
         readLifetime_.requestCancel();
         previewLifetime_.requestCancel();
+        fileReviewBinding_.requestCancel();
+        fileReviewCache_.clear();
         reviewLifetime_.requestCancel();
         retryAgentLifetime_.requestCancel();
         revokeReadGrant();
         invalidatePreview();
         if (admission_) admission_->requestCancel();
         if (rootChange_) rootChange_->requestCancel();
-        for (const auto& run : runs_) run->stop.requestCancel();
+        for (const auto& run : runs_) {
+            run->stop.requestCancel();
+            if (run->fileReview) run->fileReview->cancel();
+        }
         closeWhenIdle();
     }
     return closed_.task();
@@ -194,7 +202,10 @@ void SessionService::replace(ViewState state)
     if (historyId_ != state.details.historyId || snapshot_.selectedId != state.selectedId ||
         snapshot_.selectedWorkspaceId != state.selectedWorkspaceId || archived_ != state.archived)
         cancelMaterialPreviews();
-    if (historyId_ != state.details.historyId) loadCompactionPolicy(state.details.historyId);
+    if (historyId_ != state.details.historyId) {
+        fileReviewCache_.clear();
+        loadCompactionPolicy(state.details.historyId);
+    }
     if (snapshot_.selectedId != state.selectedId || snapshot_.selectedWorkspaceId != state.selectedWorkspaceId ||
         state.archived != archived_ || (readGrant_ && !state.readArtifacts.contains(readGrant_->reference.key.runId)))
         revokeReadGrant();
@@ -221,6 +232,7 @@ void SessionService::replace(ViewState state)
     }
     goal_ = state.goal;
     materialReferences_ = std::move(state.materialReferences);
+    fileReviews_ = std::move(state.fileReviews);
     snapshot_ = std::move(state);
     refreshRetries();
     publish();
@@ -252,9 +264,11 @@ Task SessionService::command(SessionCommand command)
             (command.action == SessionAction::Archive || command.action == SessionAction::Move)) ||
             (command.action == SessionAction::RemoveWorkspace &&
              command.sessionId == run->goal->admitted.controlScope.workspaceId))) run->stop.requestCancel();
-        if (!run->agent || !run->agent->search) continue;
         const bool root = command.action == SessionAction::SetWorkspaceRoot || command.action == SessionAction::RemoveWorkspace;
         const bool conversation = command.action == SessionAction::Move || command.action == SessionAction::Archive;
+        if (run->fileReview && ((root && command.sessionId == run->fileReview->workspace) ||
+            (conversation && command.sessionId == run->admission.conversationId))) run->fileReview->cancel();
+        if (!run->agent || !run->agent->search) continue;
         if ((root && command.sessionId == run->agent->directory.workspaceId) ||
             (conversation && command.sessionId == run->admission.conversationId))
             run->stop.requestCancel();
@@ -342,7 +356,13 @@ Task SessionService::cancel(QString runId)
         for (const auto& turn : std::as_const(snapshot_.turns))
             if (turn.runId == runId && turn.question) return cancelQuestion(*turn.question);
     }
+    // Once an answer exists, cancellation affects only the optional local I/O.
+    if (run && run->fileReview && run->fileReview->comparing) {
+        run->fileReview->cancel();
+        return pr::completedTask();
+    }
     if (!run || run->finishing || retiring()) return invalid(tr("此运行已经结束。"));
+    if (run->fileReview) run->fileReview->cancel();
     if (run->workflow) return cancel(run->workflow->request.identity);
     if (run->goal) {
         run->stop.requestCancel();
@@ -364,6 +384,19 @@ Task SessionService::cancel(QString runId)
 void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outcome, QString text, ModelUsage usage)
 {
     run->finishing = true;
+    if (run->fileReview && outcome == HistoryOutcome::Completed) {
+        run->fileReview->comparing = true;
+        return endReview(run->fileReview, [this, run, outcome, text = std::move(text), usage]() mutable {
+            run->fileReview->comparing = false;
+            saveResult(run, outcome, std::move(text), usage);
+        });
+    }
+    if (run->fileReview) run->fileReview->cancel();
+    saveResult(run, outcome, std::move(text), usage);
+}
+
+void SessionService::saveResult(const std::shared_ptr<Run>& run, HistoryOutcome outcome, QString text, ModelUsage usage)
+{
     const auto& preparation = run->preparation;
     if (preparation.totalTokens <= std::numeric_limits<qint64>::max() - usage.totalTokens) {
         usage.inputTokens += preparation.inputTokens;
@@ -377,7 +410,13 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
     const auto directory = run->agent ? run->agent->directory : WorkspaceSearchScope{};
     const auto retained = run->retainPermission && run->agent && run->agent->search && readAvailable()
         ? run->agent->search->retainedRead() : std::nullopt;
+    const auto& review = run->fileReview;
+    // Give the storage lane only the validated envelope and the original scope.
     onDisk([this, admission, outcome, text = std::move(text), usage, references, directory, question = run->question,
+            reviewMetadata = review ? review->metadata : QString{},
+            reviewRoot = review ? review->root : WorkspaceRoot{},
+            reviewWorkspace = review ? review->workspace : QString{},
+            reviewToken = review ? review->stop.token() : pr::CancellationToken{},
             metadata = run->searchMetadata, artifact = run->artifact, route = run->titleRoute,
             retained, retention = run->retainPermission, searchSkill = run->agent && run->agent->searchSkill,
             permission = run->titlePermission](HistoryLane::Storage& db) {
@@ -393,8 +432,15 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
             original = HistoryWorkspaceReadReference{db->reminderScope(), directory.workspaceId, retained->selection.relativeFile,
                                                       workspaceSearchScopeDigest(directory), retained->key};
         }
+        QString observed;
+        if (!reviewMetadata.isEmpty() && !reviewToken.isCancellationRequested()) {
+            const auto row = db->conversation(admission.conversationId);
+            if (row && !row->archived && row->workspaceId == reviewWorkspace &&
+                db->workspaceRootMatches(reviewWorkspace, reviewRoot.path, reviewRoot.identity) &&
+                !reviewToken.isCancellationRequested()) observed = reviewMetadata;
+        }
         const bool saved = question ? db->finishUserQuestion(question->scope, outcome, text, usage)
-            : db->finish(admission.runId, admission.attemptId, outcome, text, references, usage, {}, search,
+            : db->finish(admission.runId, admission.attemptId, outcome, text, references, usage, observed, search,
                          search.isEmpty() ? std::nullopt : artifact, original);
         if (!saved && searchSkill) {
             // A root change or move may have atomically cancelled this run
@@ -410,7 +456,8 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
         std::optional<QString> prompt;
         if (route && outcome == HistoryOutcome::Completed && !permission.isCancellationRequested())
             prompt = db->firstTurnTitlePrompt(admission, route->model, route->endpoint);
-        return [this, admission, state = catalog_.read(*db), prompt, route, permission] {
+        return [this, admission, state = catalog_.read(*db), prompt, route, permission, cache = !observed.isEmpty()] {
+            if (cache) rememberReview(admission.runId);
             runs_.remove(admission.runId);
             replace(state);
             if (prompt) requestTitle(admission, *route, *prompt, permission);

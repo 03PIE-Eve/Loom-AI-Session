@@ -80,6 +80,21 @@ std::shared_ptr<AgentScope> SessionService::searchScope(const QString& id) const
     return run->agent;
 }
 
+bool SessionService::allowExtendedMatches(const WorkspaceSearchArtifactKey& key) const
+{
+    if (!validWorkspaceSearchArtifactKey(key)) return false;
+    const auto run = runs_.value(key.runId);
+    if (!run || run->goal || !run->agent || run->agent->searchSkill ||
+        run->agent->preset != workspaceSearchPreset || !live(agent_) || !live(harness_)) return false;
+    const auto scope = searchScope(key.runId);
+    const auto& tool = searchService<WorkspaceSearchToolPort>();
+    if (!scope || !tool) return false;
+    ToolDescription description;
+    const auto found = tool->withService([&](WorkspaceSearchToolPort& port) { description = port.describe(); });
+    return found.hasValue() && description.name == workspaceSearchToolName &&
+           scope->search->allowExtendedMatches(key, description.generation);
+}
+
 bool SessionService::beginSearch(const std::shared_ptr<Run>& run, GatewayRequest& request)
 {
     auto& state = *run->agent;

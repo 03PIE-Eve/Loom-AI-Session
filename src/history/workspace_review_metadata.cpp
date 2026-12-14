@@ -10,7 +10,9 @@ namespace {
 constexpr int maxBytes = 512 * 1024;
 constexpr int maxFiles = 512;
 
-bool safeRelativePath(const QString& path)
+}
+
+bool validWorkspaceReviewPath(const QString& path)
 {
     if (path.isEmpty() || path.size() > 4096 || QString::fromUtf8(path.toUtf8()) != path) return false;
     const QString forbidden = QStringLiteral("\\:\"<>|?*");
@@ -29,6 +31,7 @@ bool safeRelativePath(const QString& path)
     return true;
 }
 
+namespace {
 bool timestamp(const QJsonValue& value)
 {
     const auto ms = value.toDouble();
@@ -73,7 +76,7 @@ QString compactWorkspaceReviewMetadata(const QString& metadata)
         const auto file = item.toObject();
         const auto path = file.value("path").toString();
         const auto kind = file.value("kind").toString();
-        if (file.size() != 5 || !safeRelativePath(path) || paths.contains(path) ||
+        if (file.size() != 5 || !validWorkspaceReviewPath(path) || paths.contains(path) ||
             (kind != "added" && kind != "removed" && kind != "modified" && kind != "unavailable") ||
             (state == "complete" && kind == "unavailable") || file.value("added").toInt(-1) < 0 ||
             file.value("removed").toInt(-1) < 0 || !file.value("truncated").isBool()) return {};

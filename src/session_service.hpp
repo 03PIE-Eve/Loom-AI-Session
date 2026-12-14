@@ -22,8 +22,11 @@
 #include <loom_ai/action_receipts.hpp>
 #include <loom_ai/delegated_review.hpp>
 #include <loom_ai/workspace_files.hpp>
+#include <loom_ai/workspace_review_session.hpp>
+#include <loom_ai/workspace_search_retention.hpp>
 #include <loom_ai/workspace_search_skill_session.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
+#include <QCache>
 #include <QHash>
 #include <QSet>
 #include <QTimer>
@@ -43,7 +46,8 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::WorkspaceReadArtifactAuthorizationPort, public ports::PlanReviewSessionPort,
                              public ports::HistorySearchSessionPort, public ports::RetrySessionPort,
                              public ports::AutoCompactionSessionPort, public ports::DirectoryReferenceSessionPort,
-                             public ports::MaterialPreviewSessionPort,
+                             public ports::MaterialPreviewSessionPort, public ports::WorkspaceReviewSessionPort,
+                             public ports::WorkspaceSearchRetentionPort,
                              public ports::WorkspaceSearchSkillSessionPort, public ports::WorkspaceSearchSkillModelPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
@@ -57,6 +61,11 @@ public:
                                       plugin_runtime::CancellationToken) override;
     QVector<ports::MaterialReference> materials(QString) const override;
     ports::Task preview(ports::MaterialReference, std::shared_ptr<QByteArray>) override;
+    QString reviewGeneration() const override;
+    ports::Task submitWithReview(ports::SubmitIntent, ports::WorkspaceReviewGrant, QVector<ports::DirectoryReference>,
+                                plugin_runtime::CancellationToken) override;
+    QVector<ports::WorkspaceReviewInfo> reviews(QString) const override;
+    ports::Task previewReview(ports::WorkspaceReviewInfo, std::shared_ptr<ports::WorkspaceReviewReport>) override;
     QString generation() const override;
     ports::Task submitSkill(ports::SubmitIntent, QString) override;
     ports::Task activate(ports::WorkspaceSearchSkillActivation, plugin_runtime::CancellationToken) override;
@@ -92,7 +101,9 @@ public:
     ports::Task respond(ports::UserQuestionBatch, ports::UserQuestionSubmission, ports::ModelRoute) override;
     ports::Task generate(ports::UserQuestionScope, ports::ModelStep, ports::Delta, std::shared_ptr<ports::ModelReply>) override;
     std::shared_ptr<AgentScope> searchScope(const QString&) const;
+    bool allowExtendedMatches(const ports::WorkspaceSearchArtifactKey&) const override;
     template<class Port> using Binding = std::optional<plugin_runtime::ServiceRef<Port>>;
+    void bindWorkspaceReviews(Binding<ports::WorkspaceReviewPort>);
     void bindPlanReviews(Binding<ports::PlanReviewPort>);
     ports::PlanReviewSnapshot planReview() const override;
     ports::Task decidePlan(ports::PlanReviewScope, ports::PlanReviewDecision) override;
@@ -170,6 +181,7 @@ private:
         QString active;
         QVector<RetryRecord> retryRecords;
         QVector<ports::MaterialReference> materialReferences;
+        QVector<ports::WorkspaceReviewInfo> fileReviews;
         QStringList readArtifacts;
         bool archived = false;
         ports::SessionDetailsSnapshot details;
@@ -191,8 +203,21 @@ private:
         std::optional<ports::UserQuestionBatch> offered;
         HistoryUserQuestionWire wire;
     };
+    struct FileReview {
+        QString workspace;
+        ports::WorkspaceRoot root;
+        plugin_runtime::CancellationToken binding;
+        plugin_runtime::CancellationSource stop;
+        std::shared_ptr<ports::WorkspaceReviewSnapshot> before;
+        qint64 started = 0;
+        bool comparing = false;
+        QString metadata;
+        std::shared_ptr<ports::WorkspaceReviewReport> report;
+        void cancel() { stop.requestCancel(); before.reset(); }
+    };
     struct Run {
         HistoryAdmission admission;
+        std::shared_ptr<FileReview> fileReview;
         plugin_runtime::CancellationSource stop;
         QString draft;
         QStringList references;
@@ -237,7 +262,16 @@ private:
         ports::WorkspaceRoot root;
         QStringList paths;
         plugin_runtime::CancellationToken revoked;
+        std::shared_ptr<FileReview> review;
     };
+    ports::Task submitReferenced(ports::SubmitIntent, QVector<ports::DirectoryReference>,
+                                 plugin_runtime::CancellationToken, std::optional<ports::WorkspaceReviewGrant>);
+    bool currentReview(const FileReview&) const;
+    void captureReview(std::shared_ptr<FileReview>,
+                       std::function<void(std::shared_ptr<ports::WorkspaceReviewSnapshot>)>);
+    void beginReview(std::shared_ptr<Run>, ports::GatewayRequest);
+    void endReview(std::shared_ptr<FileReview>, std::function<void()>);
+    void rememberReview(const QString&);
     bool currentMaterial(const ports::MaterialReference&) const;
     void cancelMaterialPreviews();
     ports::Task submitChecked(ports::SubmitIntent, std::optional<HistoryWorkspaceReadReference> source,
@@ -315,6 +349,7 @@ private:
     ports::Task approveGoalSearch(const std::shared_ptr<Run>&, bool);
     std::optional<ports::WorkspaceSearchArtifact> artifact(const ports::WorkspaceSearchArtifactKey&) const;
     void settle(const std::shared_ptr<Run>&, HistoryOutcome, QString, ModelUsage = {});
+    void saveResult(const std::shared_ptr<Run>&, HistoryOutcome, QString, ModelUsage);
     void closeWhenIdle();
     bool retiring() const;
     plugin_runtime::Task<void> openDirectory(QString path, bool initial);
@@ -344,6 +379,11 @@ private:
     std::optional<SearchPage> searchPage_;
     QVector<RetryRecord> retryRecords_;
     QVector<ports::MaterialReference> materialReferences_;
+    Binding<ports::WorkspaceReviewPort> fileReviewService_;
+    QString fileReviewGeneration_;
+    plugin_runtime::CancellationSource fileReviewBinding_;
+    QVector<ports::WorkspaceReviewInfo> fileReviews_;
+    QCache<QString, ports::WorkspaceReviewReport> fileReviewCache_{8192};
     plugin_runtime::CancellationSource previewLifetime_;
     plugin_runtime::CancellationToken directoryLifetime_;
     QVector<ports::RetryOffer> retryOffers_;

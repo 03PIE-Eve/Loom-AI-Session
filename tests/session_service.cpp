@@ -410,16 +410,40 @@ void verify()
     WorkspaceMatches hits{{{"nested/file.txt", 1, "File contents", files->digest}}, 0, true};
     const auto body = workspaceSearchToolBody(hits);
     WorkspaceSearchReceipt receipt{searchAction, searchTicket.scopeSha256, workspaceSearchArtifactDigest(body)};
+    artifacts->key = {{}, searchId, "action", receipt.scopeSha256, receipt.resultSha256};
+    artifacts->key.id = workspaceSearchArtifactId(searchTicket.id, artifacts->key);
+    auto retention = kernel.services().find<WorkspaceSearchRetentionPort>({workspaceSearchRetentionKey}).value();
+    auto retain = [&](const WorkspaceSearchArtifactKey& key) {
+        bool allowed = false;
+        require(retention.withService([&](auto& port) { allowed = port.allowExtendedMatches(key); }).hasValue(),
+                "Retention port not active");
+        return allowed;
+    };
+    require(!retain(artifacts->key), "Authorized retention before checkout");
     require(scope.withService([&](WorkspaceSearchAuthorizationPort& port) {
         const auto accepted = port.checkout(searchAction, searchTicket.id);
+        require(!retain(artifacts->key), "Authorized retention without receipt");
         require(accepted.hasValue() && accepted.value().relativeDirectory == "nested" &&
                 port.complete(receipt, searchTicket.id, hits).hasValue(), "Scope or search result incorrect");
     }).hasValue(), "Search receipt not accepted");
-    artifacts->key = {{}, searchId, "action", receipt.scopeSha256, receipt.resultSha256};
-    artifacts->key.id = workspaceSearchArtifactId(searchTicket.id, artifacts->key);
+    require(retain(artifacts->key), "Ordinary truncated literal did not permit a local artifact");
+    for (int field = 0; field < 5; ++field) {
+        auto forged = artifacts->key;
+        if (field == 0) forged.id = workspaceSearchArtifactId("wrong ticket", forged);
+        if (field == 1) forged.runId += "-other";
+        if (field == 2) forged.actionId += "-other";
+        if (field == 3) forged.scopeSha256 = QByteArray(64, 'a');
+        if (field == 4) forged.projectionSha256 = QByteArray(64, 'b');
+        if (field) forged.id = workspaceSearchArtifactId(searchTicket.id, forged);
+        require(!retain(forged), "Forged artifact key accepted");
+    }
+    literal->generation = "replaced";
+    require(!retain(artifacts->key), "Obsolete tool generation accepted");
+    literal->generation = "literal";
     step.continuation.append(QJsonObject{{"role", "tool"}, {"tool_call_id", "find-wire"}, {"content", QString::fromUtf8(body)}});
     step.tools = {read->describe()};
     execute("read-wire", {{"file", "nested/file.txt"}});
+    require(!retain(artifacts->key), "Retention survived the follow-up model call");
     WorkspaceReadAction readAction{searchId, "read", "read-wire", "read", "nested/file.txt"};
     const auto reader = kernel.services().find<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey}).value();
     WorkspaceReadTicket readTicket;
@@ -448,6 +472,7 @@ void verify()
     execute({}, {});
     agent->finish({output->text, {}});
     until([&] { return !view.busy; }, "Search never completed");
+    require(!retain(artifacts->key), "Retention survived the search");
     require(view.turns.last().hasSearchArtifact && view.turns.last().searchMetadata.contains("nested/file.txt") &&
             !view.turns.last().searchMetadata.contains("File contents"), "Search metadata missing or contains raw bytes");
     auto record = std::make_shared<WorkspaceSearchArtifact>();
