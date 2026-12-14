@@ -247,6 +247,11 @@ void SessionService::update(const std::shared_ptr<Run>& run, PublicUpdate event)
 
 Task SessionService::answer(QString id, QString action, bool allow)
 {
+    return answerChecked(std::move(id), std::move(action), allow, false);
+}
+
+Task SessionService::answerChecked(QString id, QString action, bool allow, bool retainOriginal)
+{
     const auto run = runs_.value(id);
     if (!run || !run->agent || action.isEmpty() || action != run->pendingAction ||
         snapshot_.selectedId != run->admission.conversationId) return denied(tr("审批已失效。"));
@@ -254,8 +259,13 @@ Task SessionService::answer(QString id, QString action, bool allow)
         run->stop.requestCancel();
         return denied(tr("审批范围或模型设置已变更。"));
     }
+    if (retainOriginal) {
+        if (!allow || readArtifacts().pendingReads.value(id) != action)
+            return denied(tr("原文留存授权已失效。"));
+        run->retainPermission = readLifetime_.token();
+    }
     if (run->goal) return approveGoalSearch(run, allow);
-    const auto summary = run->pendingSummary;
+    const auto summary = run->pendingSummary + (retainOriginal ? tr("\n已另行同意在本机保留超出片段上限的原文。") : QString{});
     run->pendingAction.clear();
     run->pendingSummary.clear();
     for (auto& turn : snapshot_.turns) {
@@ -265,12 +275,13 @@ Task SessionService::answer(QString id, QString action, bool allow)
     }
     publish();
     pr::Promise<void> done;
-    onDisk([this, id, action, allow, summary, run, done](HistoryLane::Storage& db) {
+    onDisk([this, id, action, allow, retainOriginal, summary, run, done](HistoryLane::Storage& db) {
         if (run->stop.token().isCancellationRequested() || !db->appendPublicEvent(id, "session.decision/" + action,
                 allow ? "decision_allowed" : "decision_denied", summary)) throw std::runtime_error("Approval expired");
-        return [this, run, id, action, allow, done, state = catalog_.read(*db)] {
+        return [this, run, id, action, allow, retainOriginal, done, state = catalog_.read(*db)] {
             bool accepted = false;
-            if (activeAgent(run) && run->agent->decide(action, allow)) {
+            if (activeAgent(run) && (!retainOriginal || (readAvailable() && run->retainPermission &&
+                    !run->retainPermission->isCancellationRequested())) && run->agent->decide(action, allow, retainOriginal)) {
                 const auto result = agent_->withService([&](AgentPort& agent) { accepted = agent.answer(id, action, allow); });
                 accepted &= result.hasValue();
             }

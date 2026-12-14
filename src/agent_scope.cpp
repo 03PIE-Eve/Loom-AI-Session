@@ -157,9 +157,10 @@ QString AgentScope::approval(const QString& action) const
                         QString::fromLatin1(file->sha256), baseline.route.model, baseline.route.endpoint);
 }
 
-bool AgentScope::decide(const QString& action, bool allow)
+bool AgentScope::decide(const QString& action, bool allow, bool retainOriginal)
 {
-    if (search) return search->approve(action, allow);
+    if (retainOriginal && (!allow || !search || !search->readApproval(action))) return false;
+    if (search) return search->approve(action, allow, retainOriginal);
     const auto read = reads_.find(action);
     if (read == reads_.end() || read->approved) return false;
     if (allow) read->approved = true;

@@ -47,6 +47,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         if (!record.materials.isEmpty()) turn.materialName = record.materials.first().name;
         if (record.image) turn.materialName = record.image->name;
         if (record.image) state.details.imageNames.insert(turn.runId, record.image->name);
+        if (record.hasWorkspaceReadArtifact) state.readArtifacts.append(turn.runId);
         turn.running = record.status == "running" || record.status == "cancelling";
         turn.cancelled = record.status == "cancelled" || record.status == "interrupted";
         if (record.status == "failed") turn.error = record.text;
@@ -57,6 +58,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         state.turns.append(turn);
     }
     if (const auto owner = store.conversation(selection)) {
+        state.archived = owner->archived;
         auto& info = state.details;
         const auto stats = store.statistics(selection);
         info.tasks = stats.tasks;

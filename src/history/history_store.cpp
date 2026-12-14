@@ -1136,6 +1136,8 @@ bool scheduledText(const QString& text, int limit)
         });
 }
 
+} // namespace
+
 bool localModelRouteValid(const HistoryScheduledRoute& route)
 {
     if (route.provider != "vllm" || route.model != route.model.trimmed() || !scheduledText(route.model, 512) ||
@@ -1156,6 +1158,7 @@ bool localModelRouteValid(const HistoryScheduledRoute& route)
     });
 }
 
+namespace {
 bool sameScheduledRoute(const HistoryScheduledRoute& a, const HistoryScheduledRoute& b)
 {
     return a.provider == b.provider && a.model == b.model && a.endpoint == b.endpoint;

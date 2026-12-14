@@ -47,7 +47,7 @@ struct AgentScope {
     bool finalReply(const ports::AgentReply&) const;
     QString reserve(const QString& action, const ports::Material& metadata);
     QString approval(const QString& action) const;
-    bool decide(const QString& action, bool allow);
+    bool decide(const QString& action, bool allow, bool retainOriginal = false);
     std::optional<ports::Material> checkout(const QString& action, const QString& ticket);
     void discard(const QString& action, const QString& ticket);
 

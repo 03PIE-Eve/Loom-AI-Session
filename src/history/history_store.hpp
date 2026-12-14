@@ -262,6 +262,7 @@ struct HistoryReminder {
 struct HistoryScheduledRoute {
     QString provider, model, endpoint;
 };
+bool localModelRouteValid(const HistoryScheduledRoute&);
 
 struct HistoryWorkflowExecution {
     HistoryScheduledRoute route;

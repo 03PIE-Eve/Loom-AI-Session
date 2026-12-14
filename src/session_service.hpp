@@ -9,6 +9,7 @@
 #include <loom_ai/agent_context.hpp>
 #include <loom_ai/material_source.hpp>
 #include <loom_ai/planning.hpp>
+#include <loom_ai/read_artifact_session.hpp>
 #include <loom_ai/workflow_session.hpp>
 #include <loom_ai/title_session.hpp>
 #include <loom_ai/workflow_material.hpp>
@@ -29,7 +30,8 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::DelegatedReviewPort, public ports::TeamTextModelPort, public ports::TitleSessionPort,
                              public ports::GoalSessionPort, public ports::GoalModelPort, public ports::GoalControlModelPort,
                              public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort,
-                             public ports::AgentContextPort {
+                             public ports::AgentContextPort, public ports::ReadArtifactSessionPort,
+                             public ports::WorkspaceReadArtifactAuthorizationPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -64,6 +66,16 @@ public:
     ports::Task generate(ports::UserQuestionScope, ports::ModelStep, ports::Delta, std::shared_ptr<ports::ModelReply>) override;
     std::shared_ptr<AgentScope> searchScope(const QString&) const;
     template<class Port> using Binding = std::optional<plugin_runtime::ServiceRef<Port>>;
+    void bindReadArtifacts(Binding<ports::WorkspaceReadArtifactPort>);
+    ports::ReadArtifactSnapshot readArtifacts() const override;
+    ports::Task approveAndRetain(QString, QString) override;
+    ports::Task openReadArtifact(QString, QString, std::shared_ptr<ports::ReadArtifactPreview>) override;
+    ports::Task submitReadExcerpt(ports::SubmitIntent, ports::ReadArtifactExcerpt) override;
+    plugin_runtime::Result<bool> retain(const ports::WorkspaceReadAction&, const ports::WorkspaceReadTicket&,
+                                        const ports::WorkspaceReadSelection&) override;
+    plugin_runtime::Result<void> publish(const ports::WorkspaceReadReceipt&, const QString&,
+                                         const ports::WorkspaceReadArtifactKey&) override;
+    plugin_runtime::Result<void> authorizeOpen(const ports::WorkspaceReadArtifactKey&) override;
     void questions(Binding<ports::UserQuestionPort>);
     void team(Binding<ports::TeamTextPort>);
     void receipts(Binding<ports::ActionReceiptPort>);
@@ -121,6 +133,8 @@ private:
     using SummaryObserver = std::function<void(const ports::SummarySnapshot&)>;
     struct ViewState : ports::SessionSnapshot {
         QString active;
+        QStringList readArtifacts;
+        bool archived = false;
         ports::SessionDetailsSnapshot details;
         ports::WorkflowSessionSnapshot workflows;
         std::optional<HistoryGoal> goal;
@@ -158,10 +172,24 @@ private:
         QString pendingAction, pendingSummary;
         QString searchMetadata;
         std::optional<HistoryWorkspaceSearchReference> artifact;
+        std::optional<plugin_runtime::CancellationToken> retainPermission;
         ModelUsage preparation;
         bool finishing = false;
     };
     struct Admission;
+    struct ReadGrant {
+        QString sessionId;
+        HistoryWorkspaceReadReference reference;
+        QByteArray permit;
+        ports::ModelRoute route;
+    };
+    ports::Task answerChecked(QString, QString, bool allow, bool retainOriginal);
+    ports::Task submitChecked(ports::SubmitIntent, std::optional<HistoryWorkspaceReadReference> source);
+    void revokeReadGrant();
+    QString readOriginal(const ports::WorkspaceReadArtifactKey&);
+    bool readAvailable() const;
+    using ReadDelivery = std::function<ports::Task(HistoryWorkspaceReadReference, QString)>;
+    ports::Task resolveRead(QString sessionId, QString runId, ReadDelivery);
     struct Catalog {
         QString directory, selection, filter, pendingWorkspace;
         ViewState read(HistoryStore&) const;
@@ -251,6 +279,13 @@ private:
                Binding<ports::WorkspaceQueryToolPort>, Binding<ports::WorkspaceReadToolPort>,
                Binding<ports::WorkspaceSearchArtifactPort>> searchServices_;
     bool admittingSearch_ = false;
+    bool admittingExcerpt_ = false, archived_ = false, openingRead_ = false;
+    quint64 readEpoch_ = 0;
+    QStringList readArtifacts_;
+    std::optional<ReadGrant> readGrant_;
+    Binding<ports::WorkspaceReadArtifactPort> readStore_;
+    std::optional<ports::WorkspaceReadArtifactKey> openPermission_;
+    plugin_runtime::CancellationSource readLifetime_;
     Binding<ports::UserQuestionPort> questions_;
     Binding<ports::TeamTextPort> team_;
     Binding<ports::WorkflowTemplatePort> workflows_;

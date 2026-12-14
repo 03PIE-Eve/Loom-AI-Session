@@ -37,6 +37,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     HistorySubmission submission;
     GatewayRequest request;
     std::optional<SessionFile> file;
+    std::optional<HistoryWorkspaceReadReference> readSource;
     WorkspaceRoot root;
     CompactionInput context;
     std::optional<HistorySummary> expected;
@@ -101,6 +102,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         owner.admission_.reset();
         owner.admittingAgent_ = false;
         owner.admittingSearch_ = false;
+        owner.admittingExcerpt_ = false;
         owner.reading_ = false;
         if (owner.preparingSummary_) {
             owner.preparingSummary_ = false;
@@ -281,6 +283,14 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         }
         if (file && !db.workspaceRootMatches(file->workspaceId, root.path, root.identity))
             throw std::runtime_error("The workspace root changed");
+        if (readSource) {
+            const auto& source = *readSource;
+            const auto current = db.workspaceReadArtifact(submission.conversationId, source.key.runId, false, source.workspaceId);
+            if (!current || owner.catalog_.selection != submission.conversationId ||
+                current->historyOwner != source.historyOwner || current->scopeSha256 != source.scopeSha256 ||
+                current->relativeFile != source.relativeFile || !sameWorkspaceReadArtifact(current->key, source.key))
+                throw std::runtime_error("The source of this excerpt has changed");
+        }
         request.messages = summaryMessages(context.turns, context.covered, context.activeText);
         request.messages.append({"user", submission.prompt});
         run->admission = db.submit(submission, update, [this] {
@@ -332,6 +342,11 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
 
 pr::Task<void> SessionService::submit(SubmitIntent intent)
 {
+    return submitChecked(std::move(intent), {});
+}
+
+pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<HistoryWorkspaceReadReference> source)
+{
     if (retiring() || switching_ || admission_ || rootChange_ || summaries_.busy) return invalid(tr("会话服务正忙。"));
     if (intent.text.trimmed().isEmpty() || intent.submissionId.isEmpty()) return invalid(tr("消息和提交标识不能为空。"));
     if (!intent.historyApproval.isEmpty() && (intent.currentOnly || intent.sessionId.isEmpty() ||
@@ -372,7 +387,10 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
     admission_ = std::make_shared<pr::CancellationSource>();
     admittingAgent_ = intent.agent;
     admittingSearch_ = intent.search.has_value();
+    admittingExcerpt_ = source.has_value();
     auto job = std::make_shared<Admission>(*this, intent);
+    job->readSource = std::move(source);
+    if (job->readSource) job->run->retainPermission = readLifetime_.token();
     if (intent.file) job->read();
     else job->load();
     return job->done.task();
