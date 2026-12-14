@@ -20,7 +20,7 @@ bool canRetry(const HistoryTurn& turn)
     if (turn.image && (turn.mode != "direct" || !turn.materials.isEmpty() || turn.image->sha256.size() != 64 ||
                        !localModelRouteValid({turn.provider, turn.model, turn.endpoint}))) return false;
     if (!turn.materials.isEmpty()) {
-        if (turn.materials.size() != 1 || !turn.presetId.isEmpty()) return false;
+        if (turn.materials.size() != 1 || (!turn.presetId.isEmpty() && turn.presetId != "material-workflow")) return false;
         const auto& file = turn.materials.first();
         if (file.materialId.isEmpty() || file.name.isEmpty() || file.content.isEmpty() ||
             file.content.size() > 4 * 1024 * 1024 || !file.allowModelSend ||
@@ -28,8 +28,11 @@ bool canRetry(const HistoryTurn& turn)
     }
     const auto& id = turn.presetId;
     if (turn.mode == "direct") return id.isEmpty();
-    // A new workspace search needs a new directory grant. A material workflow
-    // needs durable proof of all earlier reads before attempting another run.
+    if (id == "material-workflow")
+        return turn.mode == "agent" && turn.materials.size() == 1 &&
+               (turn.workflowDecision == HistoryTurn::ReadDecision::None ||
+                turn.workflowDecision == HistoryTurn::ReadDecision::Allowed);
+    // A new workspace search needs a new directory grant.
     return turn.mode == "agent" && (id.isEmpty() || id == "analysis" || id == "plan" ||
         id == "plan-review" || id == "user-question" || id == "delegated-review" || id == "skill-routing" ||
         (isSkillPreset(id) && !isWorkspaceSearchSkillPreset(id)));
@@ -83,7 +86,8 @@ QVector<RetryRecord> retryRecordsFor(const QString& history, const QString& sess
     return result;
 }
 
-void restoreRetry(HistoryStore& db, const RetryRecord& source, HistorySubmission& input, GatewayRequest& request)
+void restoreRetry(HistoryStore& db, const RetryRecord& source, HistorySubmission& input, GatewayRequest& request,
+                  AgentScope* agent)
 {
     const auto& offer = source.offer;
     const auto owner = db.conversation(offer.sessionId);
@@ -114,6 +118,20 @@ void restoreRetry(HistoryStore& db, const RetryRecord& source, HistorySubmission
             item.sha256 != source.attachmentDigest || item.content.contains('\0') || text.toUtf8() != item.content ||
             QCryptographicHash::hash(item.content, QCryptographicHash::Sha256).toHex() != item.sha256)
             throw std::runtime_error("原资料快照已失效。");
+        if (input.presetId == "material-workflow") {
+            if (!agent) throw std::runtime_error("缺少资料工作流服务。");
+            for (const auto& attempt : turns) {
+                if (attempt.taskId != source.taskId) continue;
+                if (!canRetry(attempt) || attempt.runId.isEmpty() || attempt.presetId != input.presetId ||
+                    attempt.materials.first().materialId != item.materialId || attempt.materials.first().sha256 != item.sha256)
+                    throw std::runtime_error("不能沿用原任务的读取范围。");
+                agent->earlierWorkflowRuns.insert(attempt.runId);
+                if (attempt.workflowDecision == HistoryTurn::ReadDecision::Allowed) {
+                    if (!agent->approvedWorkflowRun.isEmpty()) throw std::runtime_error("原任务存在多个读取许可。");
+                    agent->approvedWorkflowRun = attempt.runId;
+                }
+            }
+        }
         input.materials = last->materials;
         if (!offer.agent) request.materials.append({item.name, text, item.approvedEndpoint});
     }

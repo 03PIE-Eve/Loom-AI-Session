@@ -1,5 +1,6 @@
 #include "session_service.hpp"
 #include <QTextCodec>
+#include <utility>
 
 namespace loom_ai {
 namespace pr = plugin_runtime;
@@ -40,6 +41,19 @@ pr::Result<void> SessionService::proposeRead(const QString& id, const QString& a
     const auto run = runs_.value(id);
     if (!current.hasValue() || action != "workflow-read" || run->agent->workflowRead ||
         run->agent->calling || run->agent->textConsumed) return pr::Result<void>::failure(refused());
+    // A missing checkpoint must not turn a prior read into a new approval.
+    // Only launch a first read when every previous attempt is provably vacant.
+    if (!run->agent->approvedWorkflowRun.isEmpty()) return pr::Result<void>::failure(refused());
+    for (const auto& prior : std::as_const(run->agent->earlierWorkflowRuns)) {
+        if (!receipts_) return pr::Result<void>::failure(refused());
+        ActionReceipt receipt;
+        const auto read = receipts_->withService([&](ActionReceiptPort& port) { receipt = port.lookup(prior, action); });
+        if (!read.hasValue() || receipt.status != ActionReceiptStatus::Absent ||
+            receipt.runId != prior || receipt.actionId != action || !activeAgent(run))
+            return pr::Result<void>::failure(refused());
+    }
+    if (run->agent->workflowRead || run->agent->calling || run->agent->textConsumed)
+        return pr::Result<void>::failure(refused());
     run->agent->workflowRead = true;
     return pr::Result<void>::success();
 }
@@ -49,10 +63,15 @@ Task SessionService::summarize(const QString& id, const QString& receiptRun, con
 {
     const auto current = scope(id);
     const auto run = runs_.value(id);
-    if (!current.hasValue() || !output || receiptRun != id || action != "workflow-read" ||
-        !run->agent->workflowChecked() || run->agent->textConsumed) return pr::failedTask(refused());
+    if (!current.hasValue() || !output || receiptRun.isEmpty() || action != "workflow-read" ||
+        run->agent->calling || run->agent->textConsumed) return pr::failedTask(refused());
+    const bool previous = receiptRun != id;
+    const auto& scope = *run->agent;
+    if (previous ? (scope.workflowRead || scope.approvedWorkflowRun != receiptRun ||
+                    !scope.earlierWorkflowRuns.contains(receiptRun)) : !scope.workflowChecked())
+        return pr::failedTask(refused());
     ActionReceipt receipt;
-    auto status = receipts_->withService([&](ActionReceiptPort& port) { receipt = port.lookup(id, action); });
+    auto status = receipts_->withService([&](ActionReceiptPort& port) { receipt = port.lookup(receiptRun, action); });
     if (!status.hasValue() || !activeAgent(run) || run->agent->textConsumed || run->agent->tools.size() != 1)
         return pr::failedTask(refused());
     const auto& material = run->agent->materials.first();
@@ -60,8 +79,9 @@ Task SessionService::summarize(const QString& id, const QString& receiptRun, con
     QTextCodec::ConverterState decoder;
     const auto text = QTextCodec::codecForName("UTF-8")->toUnicode(material.bytes.constData(), material.bytes.size(), &decoder);
     if (decoder.invalidChars || decoder.remainingChars || text.contains(QChar::Null) ||
-        receipt.status != ActionReceiptStatus::Completed || receipt.runId != id || receipt.actionId != action ||
-        receipt.toolName != "read_material" || receipt.generation != run->agent->tools.first().generation ||
+        receipt.status != ActionReceiptStatus::Completed || receipt.runId != receiptRun || receipt.actionId != action ||
+        receipt.toolName != "read_material" || receipt.generation.isEmpty() ||
+        (!previous && receipt.generation != run->agent->tools.first().generation) ||
         !receipt.harnessApproved || !receipt.ownerCheckout || receipt.materialId != material.id ||
         receipt.snapshotSha256 != material.sha256 || receipt.references != refs ||
         receipt.resultSha256 != QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex())

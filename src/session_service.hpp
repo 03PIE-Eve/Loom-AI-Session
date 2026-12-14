@@ -2,8 +2,10 @@
 
 #include "history_lane.hpp"
 #include "history_location.hpp"
+#include "run_diagnostics.hpp"
 #include "agent_scope.hpp"
 #include "goal_state.hpp"
+#include "team_progress.hpp"
 #include "retries.hpp"
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/auto_compaction.hpp>
@@ -50,7 +52,8 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::WorkspaceSearchRetentionPort,
                              public ports::WorkspaceSearchSkillSessionPort, public ports::WorkspaceSearchSkillModelPort {
 public:
-    SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
+    SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile,
+                   std::shared_ptr<RunDiagnostics> = {});
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
     plugin_runtime::Task<void> stop();
     bool autoTitle() const override { return autoTitle_; }
@@ -119,6 +122,7 @@ public:
     plugin_runtime::Result<void> authorizeOpen(const ports::WorkspaceReadArtifactKey&) override;
     void questions(Binding<ports::UserQuestionPort>);
     void team(Binding<ports::TeamTextPort>);
+    void teamBoard(TeamProgress::Binding);
     void receipts(Binding<ports::ActionReceiptPort>);
     plugin_runtime::Result<ports::WorkflowScope> scope(const QString&) const override;
     plugin_runtime::Result<void> proposeRead(const QString&, const QString&) override;
@@ -185,6 +189,7 @@ private:
         QStringList readArtifacts;
         bool archived = false;
         ports::SessionDetailsSnapshot details;
+        std::optional<HistoryTeamBoardRun> liveTeam;
         ports::WorkflowSessionSnapshot workflows;
         std::optional<HistoryGoal> goal;
         std::optional<HistoryPlanReview> review;
@@ -358,6 +363,7 @@ private:
     // This state and the SQLite connection are used exclusively by HistoryLane.
     Catalog catalog_;
     HistoryLane lane_;
+    std::shared_ptr<RunDiagnostics> diagnostics_;
     const HistoryLocation location_;
     const QString profile_;
 
@@ -413,6 +419,8 @@ private:
     QString reviewDecision_;
     plugin_runtime::CancellationSource reviewLifetime_;
     Binding<ports::TeamTextPort> team_;
+    TeamProgress teamProgress_;
+    void projectTeamProgress();
     Binding<ports::WorkflowTemplatePort> workflows_;
     Binding<ports::ActionReceiptPort> receipts_;
     Channel<ports::SessionDetailsSnapshot> details_;
@@ -435,5 +443,6 @@ private:
     quint64 summaryRevision_ = 0;
 };
 
-plugin_runtime::Task<void> activateSession(plugin_runtime::Context, HistoryLocation, QString profile);
+plugin_runtime::Task<void> activateSession(plugin_runtime::Context, HistoryLocation, QString profile,
+                                          std::shared_ptr<RunDiagnostics> = {});
 }

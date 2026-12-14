@@ -64,7 +64,7 @@ public:
     Task cancel(WorkflowRunIdentity, std::shared_ptr<WorkflowRunSnapshot>) override { return pr::completedTask(); }
 };
 
-void verify()
+void verify(bool recover)
 {
     QTemporaryDir temp;
     const auto profile = temp.filePath("profile");
@@ -151,7 +151,45 @@ void verify()
         journal->receipt = {ActionReceiptStatus::Completed, run, action, "read_material", "generation", chosen.id,
                             chosen.sha256, chosen.sha256, {chosen.id}, true, true};
         const auto n = gateway->requests.size();
-        auto work = complete();
+        auto work = [&] {
+            if (delegated || !recover) return complete();
+            // The read succeeded before the summarizer was interrupted. Only
+            // the same Task's owner decision and Harness receipt can be reused.
+            agent->done.reject(pr::makeError(pr::ErrorCode::ConfigIo, "interrupted after checkout"));
+            until([&] { return !view.busy; }, "Failed workflow did not settle");
+            auto retry = kernel.services().find<RetrySessionPort>({retrySessionKey}).value();
+            const auto restart = [&](const QString& failed, const QString& key) {
+                QByteArray consent;
+                retry.withService([&](RetrySessionPort& service) {
+                    for (const auto& item : service.retries()) if (item.runId == failed) consent = item.token;
+                });
+                require(!consent.isEmpty(), "Manual material workflow cannot be retried");
+                wait(retry.invoke([&](RetrySessionPort& service) { return service.retry(consent, key, route); }));
+                until([&] { return view.busy && agent->input.runId != failed; }, "No fresh workflow attempt");
+                const auto next = agent->input.runId;
+                reader.withService([&](WorkflowMaterialPort& service) {
+                    require(!service.proposeRead(next, action).hasValue(), "Repeated an earlier checkout");
+                });
+                return next;
+            };
+            const auto second = restart(run, "second-attempt");
+            const auto resume = [&](const QString& current, const QString& previous) {
+                return reader.invoke([&, current, previous](WorkflowMaterialPort& p) {
+                    return p.summarize(current, previous, action, {}, output);
+                });
+            };
+            wait(resume(second, "another-task"), false);
+            journal->receipt.resultSha256 = QByteArray(64, 'b');
+            wait(resume(second, run), false);
+            require(gateway->requests.size() == n, "An unverified receipt caused a model call");
+            agent->done.reject(pr::makeError(pr::ErrorCode::ConfigIo, "bad receipt"));
+            until([&] { return !view.busy; }, "Recovery failure not settled");
+            const auto third = restart(second, "third-attempt");
+            journal->receipt.resultSha256 = chosen.sha256;
+            journal->receipt.generation = "original-retired-tool";
+            wait(resume(third, second), false);
+            return resume(third, run);
+        }();
         until([&] { return gateway->requests.size() == n + 1; }, "Summary not generated");
         const auto& wire = gateway->requests.last();
         require(wire.messages.size() == 2 && wire.materials.size() == 1 && wire.materialIds.isEmpty() &&
@@ -222,6 +260,6 @@ void verify()
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
-    try { verify(); return 0; }
+    try { verify(false); verify(true); return 0; }
     catch (const std::exception& ex) { std::cerr << ex.what() << '\n'; return 1; }
 }

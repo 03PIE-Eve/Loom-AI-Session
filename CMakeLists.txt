@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiSession VERSION 0.10.1 LANGUAGES C CXX)
+project(LoomAiSession VERSION 0.11.0 LANGUAGES C CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -22,12 +22,22 @@ add_library(loom_ai_session_service STATIC src/catalog.cpp src/session_service.c
     src/history_search.cpp src/retries.cpp src/reminders.cpp src/read_artifacts.cpp src/plan_reviews.cpp src/references.cpp
     src/workflow_material.cpp src/schedules.cpp src/scheduled_dispatch.cpp src/workspace_reviews.cpp
     src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/agent_context.cpp src/workspace_search_admission.cpp src/workspace_search.cpp src/search_skill.cpp
-    src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/workflows.cpp src/workflow_wire.cpp
-    src/session_settings.cpp src/conversation_title.cpp src/goals.cpp src/goal_model.cpp src/goal_search.cpp)
+    src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/team_progress.cpp src/workflows.cpp src/workflow_wire.cpp
+    src/session_settings.cpp src/conversation_title.cpp src/goals.cpp src/goal_model.cpp src/goal_search.cpp
+    src/run_diagnostics.cpp)
 target_link_libraries(loom_ai_session_service PUBLIC loom_ai_session_storage)
 plugin_runtime_add_qt_plugin(loom_ai_session SOURCE src/plugin.cpp
     MODULE_ID org.loom.ai.session PLUGIN_ID loom.ai.session MODULE_VERSION ${PROJECT_VERSION} DATA_UNINSTALL)
 target_link_libraries(loom_ai_session PRIVATE loom_ai_session_service)
+option(LOOM_AI_SESSION_DIAGNOSTIC_OUTPUT "Connect to workbench output when the SDK supports it" ON)
+if(LOOM_AI_SESSION_DIAGNOSTIC_OUTPUT)
+    find_package(PluginRuntime 0.4.0 EXACT QUIET CONFIG COMPONENTS Ui)
+    if(TARGET PluginRuntime::Ui)
+        target_sources(loom_ai_session PRIVATE src/diagnostic_output.cpp)
+        target_compile_definitions(loom_ai_session PRIVATE LOOM_AI_SESSION_HAS_OUTPUT=1)
+        target_link_libraries(loom_ai_session PRIVATE PluginRuntime::Ui)
+    endif()
+endif()
 plugin_runtime_add_extension_package(loom_ai_session RELEASE PACKAGE_JSON package.json README README.md)
 if(BUILD_TESTING)
     add_executable(loom_ai_session_cleanup_test tests/local_data_uninstall.cpp)
@@ -40,6 +50,10 @@ if(BUILD_TESTING)
     add_executable(loom_ai_session_service_test tests/session_service.cpp)
     target_link_libraries(loom_ai_session_service_test PRIVATE loom_ai_session_service)
     add_test(NAME session.service COMMAND loom_ai_session_service_test)
+    add_executable(loom_ai_run_diagnostics_test tests/run_diagnostics.cpp)
+    target_link_libraries(loom_ai_run_diagnostics_test PRIVATE loom_ai_session_service)
+    add_test(NAME session.run_diagnostics COMMAND loom_ai_run_diagnostics_test)
+    set_tests_properties(session.run_diagnostics PROPERTIES TIMEOUT 30)
     add_executable(loom_ai_references_test tests/references.cpp)
     target_link_libraries(loom_ai_references_test PRIVATE loom_ai_session_service)
     add_test(NAME session.references COMMAND loom_ai_references_test)

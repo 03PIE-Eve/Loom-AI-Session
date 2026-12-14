@@ -171,6 +171,9 @@ struct HistoryTurn {
     QString presetId;
     std::optional<HistoryImage> image; // Transcript metadata only. Preview and retry load bytes on demand.
     bool hasWorkspaceReadArtifact = false;
+    // Only an original, manual one-material workflow may authorize recovery.
+    enum class ReadDecision { NotManual, None, Allowed, Blocked };
+    ReadDecision workflowDecision = ReadDecision::NotManual;
 };
 
 struct HistoryEvent {
@@ -178,6 +181,12 @@ struct HistoryEvent {
     QString taskId, runId, kind, text;
     QString updateId;
     bool planStepChecked = false;
+};
+
+struct RunDiagnostic {
+    enum class State { Started, Completed, Cancelled, Failed, Interrupted };
+    QString code;
+    State state;
 };
 
 struct HistoryDelegatedReview {
@@ -512,6 +521,8 @@ public:
     void restoreFullHistory(const QString& conversationId);
     QVector<HistoryTurn> turns(const QString& conversationId, HistoryTurnScope scope = HistoryTurnScope::Transcript) const;
     QVector<HistoryEvent> eventsAfter(const QString& conversationId, qint64 cursor) const;
+    qint64 diagnosticCursor() const;
+    QVector<RunDiagnostic> runDiagnosticsAfter(qint64 cursor) const;
     QVector<HistoryDelegatedReview> delegatedReviews(const QString& conversationId) const;
     QVector<HistoryTeamResultLink> teamResultLinks(const QString& conversationId, bool archived,
                                                    const QString& workspaceId) const;

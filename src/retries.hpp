@@ -17,5 +17,6 @@ struct RetryRecord {
 
 QVector<RetryRecord> retryRecordsFor(const QString& history, const QString& session,
                                     const QString& workspace, const QVector<HistoryTurn>& turns);
-void restoreRetry(HistoryStore&, const RetryRecord&, HistorySubmission&, ports::GatewayRequest&);
+struct AgentScope;
+void restoreRetry(HistoryStore&, const RetryRecord&, HistorySubmission&, ports::GatewayRequest&, AgentScope*);
 }

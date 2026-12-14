@@ -5544,6 +5544,41 @@ void HistoryStore::setPlanStepChecked(const QString& conversationId, const QStri
     transaction.commit();
 }
 
+qint64 HistoryStore::diagnosticCursor() const
+{
+    return scalar(database_->handle, "SELECT coalesce(max(seq),0) FROM events");
+}
+
+QVector<RunDiagnostic> HistoryStore::runDiagnosticsAfter(qint64 cursor) const
+{
+    // A provider can name a public update 'completed'. Only events without
+    // update IDs belong to the history writer. Never select a text payload.
+    Statement query(database_->handle, R"sql(
+        SELECT d.code,e.kind FROM events e JOIN run_diagnostic_codes_v1 d ON d.run=e.run
+        WHERE e.seq>? AND e.update_id IS NULL
+          AND e.kind IN ('running','completed','cancelled','failed','interrupted')
+          AND NOT EXISTS(SELECT 1 FROM events b WHERE b.run=e.run AND b.kind='branch_origin' AND b.update_id IS NULL)
+          AND (e.kind!='running' OR NOT EXISTS(
+            SELECT 1 FROM events p WHERE p.run=e.run AND p.seq<e.seq AND p.kind='running' AND p.update_id IS NULL))
+          AND (e.kind!='interrupted' OR NOT EXISTS(SELECT 1 FROM workflow_template_runs_v1 w WHERE w.run=e.run))
+        ORDER BY e.seq)sql");
+    query.bind(1, cursor);
+    using State = RunDiagnostic::State;
+    QVector<RunDiagnostic> notices;
+    while (query.next()) {
+        const auto code = query.string(0);
+        const QUuid uuid(code);
+        if (uuid.version() != QUuid::Random || uuid.toString(QUuid::WithoutBraces) != code) continue;
+        const auto kind = query.string(1);
+        if (kind == "running") notices.append({code, State::Started});
+        else if (kind == "completed") notices.append({code, State::Completed});
+        else if (kind == "failed") notices.append({code, State::Failed});
+        else if (kind == "cancelled") notices.append({code, State::Cancelled});
+        else if (kind == "interrupted") notices.append({code, State::Interrupted});
+    }
+    return notices;
+}
+
 ConversationStatistics HistoryStore::statistics(const QString& conversationId) const
 {
     Statement query(database_->handle, R"sql(
@@ -5713,7 +5748,15 @@ QVector<HistoryTurn> HistoryStore::turns(const QString& conversationId, HistoryT
     auto* db = database_->handle;
     Statement query(db, R"sql(SELECT t.id,r.id,r.attempt,t.prompt,t.provider,t.model,t.endpoint,
         r.status,r.text,t.mode,t.preset,i.name,i.mime_type,i.sha256,
-        (?1 AND EXISTS(SELECT 1 FROM workspace_read_artifact_refs_v1 artifact WHERE artifact.run=r.id)),c.archived,c.workspace
+        (?1 AND EXISTS(SELECT 1 FROM workspace_read_artifact_refs_v1 artifact WHERE artifact.run=r.id)),c.archived,c.workspace,
+        CASE WHEN ?1 AND t.preset='material-workflow' AND t.mode='agent'
+            AND NOT EXISTS(SELECT 1 FROM scheduled_workflow_run_authority_v1 s WHERE s.run=r.id)
+            AND NOT EXISTS(SELECT 1 FROM events b WHERE b.run=r.id AND b.kind='branch_origin' AND b.update_id IS NULL)
+            THEN COALESCE((SELECT CASE WHEN e.kind='decision_allowed' AND EXISTS(
+                SELECT 1 FROM events a WHERE a.run=r.id AND a.kind='approval_requested'
+                  AND a.update_id='workflow-read' AND a.seq<e.seq) THEN 2 ELSE 3 END
+                FROM events e WHERE e.run=r.id AND e.update_id='session.decision/workflow-read'),1)
+            ELSE 0 END
         FROM runs r JOIN tasks t ON r.task=t.id JOIN conversations c ON c.id=r.conversation
         LEFT JOIN task_image_snapshots_v1 i ON i.task=t.id AND ?1
         WHERE r.conversation=?2 AND (?1 OR (t.mode<>'goal' AND t.preset NOT IN ('workflow-template','team-text') AND
@@ -5735,6 +5778,7 @@ QVector<HistoryTurn> HistoryStore::turns(const QString& conversationId, HistoryT
         }
         const HistoryImage image{query.string(11), {}, query.string(12), query.bytes(13)};
         if (validImageMetadata(image) && hexDigest(image.sha256)) turn.image = image;
+        turn.workflowDecision = static_cast<HistoryTurn::ReadDecision>(query.number(17));
         if (query.number(14))
             turn.hasWorkspaceReadArtifact = workspaceReadArtifact(conversationId, turn.runId, query.number(15) != 0,
                                                                  query.string(16)).has_value();
