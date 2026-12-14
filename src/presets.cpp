@@ -68,9 +68,11 @@ void SessionService::refreshPresets()
 {
     const auto choices = presets();
     const auto& old = snapshot_.presets;
-    if (choices.size() == old.size() && std::equal(choices.cbegin(), choices.cend(), old.cbegin(),
+    if ((!retryTools_ || sameTools(*retryTools_, materialTools())) &&
+        choices.size() == old.size() && std::equal(choices.cbegin(), choices.cend(), old.cbegin(),
             [](const AgentPreset& a, const AgentPreset& b) { return a.id == b.id && a.label == b.label; })) return;
     snapshot_.presets = choices;
+    refreshRetries(true);
     publish();
 }
 

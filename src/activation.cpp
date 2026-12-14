@@ -43,6 +43,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!effect.hasValue()) return pr::failedTask(effect.error());
         auto provided = context.provide<SessionPort>({sessionKey}, session);
         if (!provided.hasValue()) return pr::failedTask(provided.error());
+        auto retry = context.provide<RetrySessionPort>({retrySessionKey}, session);
+        if (!retry.hasValue()) return pr::failedTask(retry.error());
         auto meter = context.provide<AgentContextPort>({agentContextKey}, session);
         if (!meter.hasValue()) return pr::failedTask(meter.error());
         auto summary = context.provide<SessionSummaryPort>({sessionSummaryKey}, session);
@@ -154,6 +156,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<SkillRoutingPort>({skillRoutingKey}), pr::ServiceOutput::of<UserQuestionModelPort>({userQuestionModelKey}),
         pr::ServiceOutput::of<SessionDetailsPort>({sessionDetailsKey}), pr::ServiceOutput::of<WorkflowSessionPort>({workflowSessionKey}),
         pr::ServiceOutput::of<HistorySearchSessionPort>({historySearchSessionKey}),
+        pr::ServiceOutput::of<RetrySessionPort>({retrySessionKey}),
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
         pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
         pr::ServiceOutput::of<WorkflowMaterialPort>({workflowMaterialKey}),

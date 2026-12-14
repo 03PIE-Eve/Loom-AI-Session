@@ -28,6 +28,7 @@ void SessionService::harness(std::optional<pr::ServiceRef<HarnessPort>> port)
 
 void SessionService::enhancedChanged()
 {
+    refreshRetries(true);
     if (!agent_ || !harness_) {
         if (admission_ && admittingAgent_) admission_->requestCancel();
         if (admission_ && !reviewDecision_.isEmpty()) admission_->requestCancel();

@@ -35,6 +35,7 @@ void SessionService::bindPlanReviews(Binding<PlanReviewPort> value)
     reviewLifetime_.requestCancel();
     reviewLifetime_ = pr::CancellationSource{};
     reviews_ = std::move(value);
+    refreshRetries(true);
     if (!reviewDecision_.isEmpty() && admission_) admission_->requestCancel();
     for (const auto& run : runs_) if (run->reviewScope) run->stop.requestCancel();
     refreshPresets();

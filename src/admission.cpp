@@ -37,6 +37,8 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     HistorySubmission submission;
     GatewayRequest request;
     std::optional<SessionFile> file;
+    std::optional<RetryRecord> retry;
+    pr::CancellationToken retryBinding;
     std::optional<HistoryWorkspaceReadReference> readSource;
     QString reviewWorkspace;
     WorkspaceRoot root;
@@ -120,6 +122,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         const bool cancelled = context.cancel.isCancellationRequested();
         release();
         owner.publishSummary();
+        if (retry) owner.publish();
         done.reject(pr::makeError(cancelled ? pr::ErrorCode::OperationCancelled : pr::ErrorCode::InvalidArgument,
                                   reason.toStdString()));
         owner.closeWhenIdle();
@@ -166,6 +169,14 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         owner.onDisk([self = shared_from_this(), automatic](HistoryLane::Storage& db) -> HistoryLane::Delivered {
             if (!db) throw std::runtime_error("History is not open");
             auto& input = self->submission;
+            if (self->retry) {
+                if (self->owner.catalog_.selection != input.conversationId)
+                    throw std::runtime_error("请在原会话中重试。");
+                restoreRetry(*db, *self->retry, input, self->request);
+                // Only the original task is authorized. Never prepare fresh
+                // context, run automatic compaction or re-read a source file.
+                return self->commit(*db);
+            }
             if (input.presetId == teamTextPreset) {
                 if (!self->team || self->context.cancel.isCancellationRequested())
                     throw std::runtime_error("Review team retired");
@@ -301,10 +312,15 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         }
         request.messages = summaryMessages(context.turns, context.covered, context.activeText);
         request.messages.append({"user", submission.prompt});
-        run->admission = db.submit(submission, update, [this] {
+        const auto cancelled = [this] {
             return context.cancel.isCancellationRequested() || owner.lifetime_.isCancellationRequested() ||
-                   run->reviewLifetime.isCancellationRequested();
-        });
+                   run->reviewLifetime.isCancellationRequested() || retryBinding.isCancellationRequested();
+        };
+        if (retry) {
+            if (cancelled()) throw std::runtime_error("本次重试已失效。");
+            run->admission = db.retry(retry->taskId, submission.requestKey, submission.image ? submission.image->sha256 : QByteArray{});
+            if (run->admission.replayed) throw std::runtime_error("重试请求已受理，请勿重复提交。");
+        } else run->admission = db.submit(submission, update, cancelled);
         if (submission.presetId == "plan-review" && !run->admission.replayed) {
             const auto& record = run->admission;
             const auto row = db.conversation(record.conversationId);
@@ -349,6 +365,11 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             if (!active->admission.replayed) service.runs_.insert(active->admission.runId, active);
             service.replace(std::move(state));
             self->done.resolve();
+            // Subscribers can retire an optional provider during publication.
+            // Check after publishing and before dispatch, which verifies the route.
+            if (self->retry && (self->context.cancel.isCancellationRequested() ||
+                self->retryBinding.isCancellationRequested() || !service.retryServicesCurrent(*self->retry)))
+                active->stop.requestCancel();
             if (!active->admission.replayed) service.dispatch(active, std::move(self->request));
         };
     }
@@ -359,7 +380,8 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
     return submitChecked(std::move(intent), {});
 }
 
-pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<HistoryWorkspaceReadReference> source)
+pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<HistoryWorkspaceReadReference> source,
+                                            std::optional<RetryRecord> retry)
 {
     if (retiring() || switching_ || admission_ || rootChange_ || summaries_.busy) return invalid(tr("会话服务正忙。"));
     if (intent.text.trimmed().isEmpty() || intent.submissionId.isEmpty()) return invalid(tr("消息和提交标识不能为空。"));
@@ -402,11 +424,17 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
                         intent.file->rootIdentity.isEmpty() || !validWorkspaceReadPath(intent.file->relativeFile) ||
                         intent.file->digest.size() != 64))
         return invalid(tr("请通过 Files 重新选择并批准文件。"));
+    if (retry && (!retryServicesCurrent(*retry) || retries().isEmpty() ||
+        std::none_of(retryOffers_.cbegin(), retryOffers_.cend(), [&](const auto& offer) {
+            return offer.token == retry->offer.token;
+        }))) return invalid(tr("原任务或提供服务的插件已变化，请重新确认。"));
     admission_ = std::make_shared<pr::CancellationSource>();
     admittingAgent_ = intent.agent;
     admittingSearch_ = intent.search.has_value();
     admittingExcerpt_ = source.has_value();
     auto job = std::make_shared<Admission>(*this, intent);
+    if (retry && intent.agent) job->retryBinding = retryAgentLifetime_.token();
+    job->retry = std::move(retry);
     job->readSource = std::move(source);
     if (job->readSource) job->run->retainPermission = readLifetime_.token();
     if (intent.file) job->read();
