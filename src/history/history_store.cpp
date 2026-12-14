@@ -2257,6 +2257,12 @@ QByteArray contextCompactionInputDigest(const HistorySubmission& input)
     return fingerprint(input);
 }
 
+std::optional<HistoryAdmission> HistoryStore::priorSubmission(const HistorySubmission& input) const
+{
+    if (input.conversationId.isEmpty()) return std::nullopt;
+    return previousAdmission(database_->handle, input.conversationId, input.requestKey, fingerprint(input));
+}
+
 HistoryAdmission HistoryStore::submit(const HistorySubmission& input, const std::optional<HistorySummaryUpdate>& summary,
                                       const std::function<bool()>& cancelled)
 {

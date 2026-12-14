@@ -1,0 +1,256 @@
+#include "session_service.hpp"
+#include <loom_ai/workspace_read_tool.hpp>
+#include <QCryptographicHash>
+#include <QFileInfo>
+#include <algorithm>
+#include <stdexcept>
+
+namespace loom_ai {
+namespace pr = plugin_runtime;
+using namespace ports;
+
+namespace {
+pr::Task<void> invalid(const QString& text)
+{
+    return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, text.toStdString()));
+}
+
+QByteArray digest(const QString& id, const QVector<CompactionTurn>& history, int count)
+{
+    QVector<ContextSummaryTurn> prefix;
+    for (int i = 0; i < count; ++i) {
+        const auto& turn = history[i];
+        prefix.append({turn.runId, turn.prompt, turn.answer});
+    }
+    return contextSummaryDigest(id, prefix);
+}
+}
+
+// A scope lives until SQLite admits the run or preparation fails. No transaction
+// stays open while a second plugin reads a file or invokes a model.
+struct SessionService::Admission final : std::enable_shared_from_this<Admission> {
+    SessionService& owner;
+    pr::Promise<void> done;
+    const std::shared_ptr<Run> run = std::make_shared<Run>();
+    HistorySubmission submission;
+    GatewayRequest request;
+    std::optional<SessionFile> file;
+    WorkspaceRoot root;
+    CompactionInput context;
+    std::optional<HistorySummary> expected;
+    std::optional<HistorySummaryUpdate> update;
+
+    Admission(SessionService& owner, const SubmitIntent& intent)
+        : owner(owner), submission{intent.sessionId, intent.submissionId, intent.text,
+                                 "vllm", intent.route.model, intent.route.endpoint},
+          request{intent.route, {}, run->stop.token()}, file(intent.file)
+    {
+        context.route = intent.route;
+        context.automatic = true;
+        context.question = intent.text;
+        context.cancel = owner.admission_->token();
+        if (intent.sessionId.isEmpty())
+            submission.workspaceId = intent.workspaceId.isEmpty() && owner.snapshot_.selectedId.isEmpty()
+                ? owner.snapshot_.selectedWorkspaceId : intent.workspaceId;
+        if (intent.image) {
+            const auto& image = *intent.image;
+            submission.image = HistoryImage{image.name, image.bytes, image.mime};
+            request.image = GatewayImage{image.bytes, image.mime, image.approvedModel, image.approvedEndpoint};
+        }
+    }
+
+    void release()
+    {
+        owner.admission_.reset();
+        owner.reading_ = false;
+        if (owner.preparingSummary_) {
+            owner.preparingSummary_ = false;
+            owner.summaries_.busy = false;
+        }
+    }
+
+    void fail(const QString& reason)
+    {
+        const bool cancelled = context.cancel.isCancellationRequested();
+        release();
+        owner.publishSummary();
+        done.reject(pr::makeError(cancelled ? pr::ErrorCode::OperationCancelled : pr::ErrorCode::InvalidArgument,
+                                  reason.toStdString()));
+        owner.closeWhenIdle();
+    }
+
+    void read()
+    {
+        const auto& grant = *file;
+        const auto& workspaces = owner.snapshot_.workspaces;
+        const auto scope = std::find_if(workspaces.cbegin(), workspaces.cend(), [&](const auto& workspace) {
+            return !workspace.rootPath.isEmpty() && workspace.id == grant.workspaceId &&
+                   workspace.rootIdentity == grant.rootIdentity;
+        });
+        const auto workspace = submission.conversationId.isEmpty() ? submission.workspaceId : owner.snapshot_.selectedWorkspaceId;
+        if (workspace != grant.workspaceId || workspace.isEmpty() || scope == workspaces.cend() ||
+            (!submission.conversationId.isEmpty() && submission.conversationId != owner.snapshot_.selectedId))
+            return fail(tr("资料所在工作区已变更，请重新选择文件。"));
+        root = {scope->rootPath, scope->rootIdentity};
+        owner.reading_ = true;
+        const auto text = std::make_shared<WorkspaceText>();
+        const auto task = owner.files_->invoke([grant, root = root, token = context.cancel, text](WorkspaceFilesPort& files) {
+            return files.readText(root, grant.relativeFile, grant.digest, token, text);
+        });
+        task.thenOn(owner.scheduler_, [self = shared_from_this(), text](const pr::Result<void>& status) {
+            if (!status.hasValue()) return self->fail(QString::fromStdString(status.error().message));
+            const auto& grant = *self->file;
+            if (text->utf8.size() > 4 * 1024 * 1024 || text->sha256 != grant.digest ||
+                QCryptographicHash::hash(text->utf8, QCryptographicHash::Sha256).toHex() != grant.digest)
+                return self->fail(tr("文件内容已变更，请重新确认。"));
+            const auto content = QString::fromUtf8(text->utf8);
+            if (content.toUtf8() != text->utf8) return self->fail(tr("资料需要使用 UTF-8 编码。"));
+            const auto name = QFileInfo(grant.relativeFile).fileName();
+            self->submission.materials.append({name, text->utf8, true, grant.approvedEndpoint});
+            self->request.materials.append({name, content, grant.approvedEndpoint});
+            self->load();
+        });
+    }
+
+    void load()
+    {
+        if (owner.retiring() || context.cancel.isCancellationRequested() || !owner.authorized(request.route))
+            return fail(tr("本次发送已失效。"));
+        const bool automatic = owner.strategy_.has_value() && !file && !submission.image;
+        owner.onDisk([self = shared_from_this(), automatic](HistoryLane::Storage& db) -> HistoryLane::Delivered {
+            if (!db) throw std::runtime_error("History is not open");
+            auto& input = self->submission;
+            if (!input.conversationId.isEmpty()) {
+                const auto row = db->conversation(input.conversationId);
+                if (!row || row->archived) throw std::runtime_error("Select an active conversation");
+                if (self->file && self->file->workspaceId != row->workspaceId)
+                    throw std::runtime_error("The workspace scope changed");
+                if (const auto known = db->priorSubmission(input)) {
+                    self->run->admission = *known;
+                    return self->accepted(*db);
+                }
+                const auto eligible = self->history(*db);
+                if (automatic && eligible && self->context.turns.size() - self->context.covered >= 2)
+                    return [self] { self->prepare(); };
+            }
+            return self->commit(*db);
+        }, [self = shared_from_this()](const QString& reason) { self->fail(reason); });
+    }
+
+    // Only completed public text is eligible. Old attachment bytes never
+    // accompany a follow-up, including after a summary or a branch.
+    bool history(HistoryStore& store)
+    {
+        const auto& id = submission.conversationId;
+        const auto turns = store.turns(id);
+        expected = store.activeSummary(id);
+        for (const auto& turn : turns) {
+            if (turn.status == "running" || turn.status == "cancelling")
+                throw std::runtime_error("请先等待当前回答完成。");
+            if (turn.status != "completed" || turn.mode != "direct") continue;
+            if (turn.endpoint != submission.endpoint || turn.provider != submission.provider)
+                throw std::runtime_error("模型端点已更改，请新建会话，原历史不会发送到新端点。");
+            context.turns.append({turn.runId, turn.prompt, turn.text});
+            if (expected && expected->endRunId == turn.runId && expected->model == submission.model &&
+                expected->endpoint == submission.endpoint) {
+                context.covered = context.turns.size();
+                if (expected->digest != digest(id, context.turns, context.covered))
+                    throw std::runtime_error("摘要范围已变更，请恢复原文。");
+                context.activeText = expected->text;
+            }
+        }
+        const auto text = contextTextTurns(turns, submission);
+        return text && text->size() == context.turns.size();
+    }
+
+    void prepare()
+    {
+        if (!owner.strategy_ || owner.retiring() || !owner.authorized(request.route))
+            return fail(tr("压缩服务或模型已变更，请重新发送。"));
+        owner.preparingSummary_ = true;
+        owner.summaries_.busy = true;
+        auto result = std::make_shared<CompactionResult>();
+        auto task = owner.strategy_->invoke([input = context, result](CompactionPort& strategy) {
+            return strategy.prepare(input, result);
+        });
+        owner.publishSummary();
+        task.thenOn(owner.scheduler_, [self = shared_from_this(), result](const pr::Result<void>& status) {
+            if (!status.hasValue()) return self->fail(QString::fromStdString(status.error().message));
+            self->prepared(*result);
+        });
+    }
+
+    void prepared(const CompactionResult& result)
+    {
+        if (owner.retiring() || context.cancel.isCancellationRequested() || !owner.authorized(request.route))
+            return fail(tr("正在准备的会话已失效。"));
+        if (!result.text.isEmpty()) {
+            const int count = result.covered;
+            if (count <= context.covered || count >= context.turns.size() || result.text.trimmed().isEmpty() ||
+                result.text.size() > 8192 || !result.text.isValidUtf16() || result.calls < 1 || result.calls > 3 ||
+                result.reportedCalls < 0 || result.reportedCalls > result.calls || result.inputTokens < 0 ||
+                result.outputTokens < 0 || result.inputTokens > 3LL * INT_MAX || result.outputTokens > 3LL * INT_MAX)
+                return fail(tr("压缩结果无效，原会话未变更。"));
+            const auto& id = submission.conversationId;
+            HistorySummary replacement{id, context.turns[count - 1].runId, result.text, submission.endpoint,
+                                       submission.model, digest(id, context.turns, count)};
+            update = HistorySummaryUpdate{replacement, expected, digest(id, context.turns, context.turns.size()),
+                                          false, contextCompactionInputDigest(submission)};
+            context.covered = count;
+            context.activeText = result.text;
+            run->preparation = ModelUsage{{result.inputTokens, result.outputTokens, result.inputTokens + result.outputTokens},
+                                          result.calls, result.reportedCalls};
+        } else if (result.covered || result.calls) return fail(tr("压缩服务没有返回有效摘要。"));
+        owner.onDisk([self = shared_from_this()](HistoryLane::Storage& db) { return self->commit(*db); },
+                     [self = shared_from_this()](const QString& reason) { self->fail(reason); });
+    }
+
+    HistoryLane::Delivered commit(HistoryStore& db)
+    {
+        if (file && !db.workspaceRootMatches(file->workspaceId, root.path, root.identity))
+            throw std::runtime_error("The workspace root changed");
+        request.messages = summaryMessages(context.turns, context.covered, context.activeText);
+        request.messages.append({"user", submission.prompt});
+        run->admission = db.submit(submission, update, [this] {
+            return context.cancel.isCancellationRequested() || owner.lifetime_.isCancellationRequested();
+        });
+        return accepted(db);
+    }
+
+    HistoryLane::Delivered accepted(HistoryStore& db)
+    {
+        owner.catalog_.selection = run->admission.conversationId;
+        owner.catalog_.filter.clear();
+        return [self = shared_from_this(), state = owner.catalog_.read(db)]() mutable {
+            auto& service = self->owner;
+            auto& active = self->run;
+            self->release();
+            if (!active->admission.replayed) service.runs_.insert(active->admission.runId, active);
+            service.replace(std::move(state));
+            self->done.resolve();
+            if (!active->admission.replayed) service.dispatch(active, std::move(self->request));
+        };
+    }
+};
+
+pr::Task<void> SessionService::submit(SubmitIntent intent)
+{
+    if (retiring() || switching_ || admission_ || rootChange_ || summaries_.busy) return invalid(tr("会话服务正忙。"));
+    if (intent.text.trimmed().isEmpty() || intent.submissionId.isEmpty()) return invalid(tr("消息和提交标识不能为空。"));
+    const auto& route = intent.route;
+    if (route.model.trimmed().isEmpty() || route.endpoint.trimmed().isEmpty() || !authorized(route))
+        return invalid(tr("请确认当前模型和端点后重试。"));
+    if (intent.image && (!route.imageInputEnabled || intent.file || intent.image->approvedEndpoint != route.endpoint ||
+                         intent.image->approvedModel != route.model))
+        return invalid(tr("请为当前模型确认一张图片。"));
+    if (intent.file && (!files_ || intent.file->approvedEndpoint != route.endpoint || intent.file->approvedModel != route.model ||
+                        intent.file->rootIdentity.isEmpty() || !validWorkspaceReadPath(intent.file->relativeFile) ||
+                        intent.file->digest.size() != 64))
+        return invalid(tr("请通过 Files 重新选择并批准文件。"));
+    admission_ = std::make_shared<pr::CancellationSource>();
+    auto job = std::make_shared<Admission>(*this, intent);
+    if (intent.file) job->read();
+    else job->load();
+    return job->done.task();
+}
+}

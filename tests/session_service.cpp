@@ -1,6 +1,7 @@
 #include "session_service.hpp"
 #include <plugin_runtime/kernel.hpp>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <iostream>
@@ -58,6 +59,47 @@ public:
     {
         stream = {};
         reply.resolve(GatewayReply{std::move(text), 11, 6});
+    }
+};
+
+class Files final : public WorkspaceFilesPort {
+public:
+    QString path;
+    QByteArray data = "File contents", digest = QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex();
+    int reads = 0;
+    pr::Task<void> identify(QString directory, pr::CancellationToken, std::shared_ptr<WorkspaceRoot> output) override
+    {
+        path = directory;
+        *output = {path, "verified-identity"};
+        return pr::completedTask();
+    }
+    pr::Task<void> list(WorkspaceRoot, QString, pr::CancellationToken, std::shared_ptr<WorkspaceListing>) override
+    {
+        return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, "Unexpected directory listing"));
+    }
+    pr::Task<void> readText(WorkspaceRoot root, QString file, QByteArray expected, pr::CancellationToken,
+                            std::shared_ptr<WorkspaceText> output) override
+    {
+        require(root.path == path && root.identity == "verified-identity" && file == "nested/file.txt" &&
+                expected == digest, "Wrong file authorization");
+        ++reads;
+        *output = {data, digest};
+        return pr::completedTask();
+    }
+};
+
+class Strategy final : public CompactionPort {
+public:
+    bool hold = false;
+    QVector<CompactionInput> requests;
+    pr::Promise<void> done;
+    pr::Task<void> prepare(CompactionInput input, std::shared_ptr<CompactionResult> output) override
+    {
+        requests.append(input);
+        *output = {input.automatic ? "automatic" : "manual", input.turns.size() - (input.automatic ? 1 : 0), 20, 3, 1, 1};
+        if (!hold) return pr::completedTask();
+        done = pr::Promise<void>();
+        return done.task();
     }
 };
 
@@ -188,6 +230,110 @@ void verify()
     command({SessionAction::Select, view.sessions.first().id});
     require(view.turns.size() == 1 && view.turns.first().cancelled &&
             gateway->requests.size() == 3, "Cold start triggered inference or lost cancellation");
+
+    auto summaries = kernel.services().find<SessionSummaryPort>({sessionSummaryKey}).value();
+    SummarySnapshot summary;
+    std::unique_ptr<SessionSubscription> watch;
+    require(summaries.withService([&](SessionSummaryPort& port) {
+        watch = port.watch([&](const SummarySnapshot& state) { summary = state; });
+    }).hasValue() && watch && !summary.available, "Missing summary observer without strategy");
+    command({SessionAction::CreateWorkspace, {}, "Scoped workspace"});
+    const auto scoped = view.selectedWorkspaceId;
+    require(!scoped.isEmpty() && view.selectedId.isEmpty(), "CreateWorkspace must select a new pending conversation");
+    command({SessionAction::Select, {}, "missing"}, false);
+    command({SessionAction::Select, {}, scoped});
+    command({SessionAction::SetWorkspaceRoot, scoped, temp.path()}, false);
+    auto strategy = std::make_shared<Strategy>();
+    auto files = std::make_shared<Files>();
+    auto fileService = kernel.services().stage<WorkspaceFilesPort>({workspaceFilesKey}, files).value();
+    auto compact = kernel.services().stage<CompactionPort>({compactionKey}, strategy).value();
+    require(fileService.publish().hasValue() && compact.publish().hasValue(), "Optional services not published");
+    until([&] { return summary.available; }, "Summary service did not hot-bind");
+    command({SessionAction::SetWorkspaceRoot, scoped, temp.path()});
+    require(view.workspaces.front().rootPath == temp.path() && view.workspaces.front().rootIdentity == "verified-identity",
+            "Root scope not recorded");
+    auto send = [&](const SubmitIntent& input) {
+        auto count = gateway->requests.size();
+        submit(input);
+        until([&] { return gateway->requests.size() == count + 1; }, "Expected a direct generation");
+        gateway->respond("Public answer");
+        until([&] { return !view.busy; }, "Direct answer not committed");
+    };
+    send({{}, "s1", "First prompt", route});
+    const auto sessionId = view.selectedId;
+    const auto end = view.turns.last().runId;
+    require(view.selectedWorkspaceId == scoped && summary.sessionId == sessionId, "Pending workspace not retained");
+    auto preview = [&] {
+        return summaries.invoke([&](SessionSummaryPort& port) { return port.preview(sessionId, end, route); });
+    };
+    wait(preview());
+    require(summary.previewText == "manual" && summary.activeText.isEmpty() && !summary.previewId.isEmpty(),
+            "Preview immediately active or missing");
+    wait(summaries.invoke([&](SessionSummaryPort& port) { return port.apply(sessionId, "wrong"); }), false);
+    wait(summaries.invoke([&](SessionSummaryPort& port) { return port.apply(sessionId, summary.previewId); }));
+    require(summary.activeText == "manual" && summary.previewId.isEmpty(), "Preview did not commit");
+    send({sessionId, "s2", "Second prompt", route});
+    require(gateway->requests.last().messages.size() == 2 && gateway->requests.last().messages.first().text.contains("manual"),
+            "Applied summary ignored");
+    wait(summaries.invoke([&](SessionSummaryPort& port) { return port.restore(sessionId); }));
+    require(summary.activeText.isEmpty(), "Active summary did not clear");
+    SubmitIntent third{sessionId, "s3", "Third prompt", route};
+    send(third);
+    require(strategy->requests.size() == 2 && strategy->requests.last().automatic &&
+            strategy->requests.last().turns.size() == 2 && strategy->requests.last().question == third.text &&
+            gateway->requests.last().messages.size() == 4 && gateway->requests.last().messages[1].text == "Second prompt" &&
+            summary.activeText == "automatic", "Automatic replacement or latest exchange lost");
+    const auto count = gateway->requests.size();
+    submit(third);
+    require(strategy->requests.size() == 2 && gateway->requests.size() == count, "Replay repeated model work");
+    strategy->hold = true;
+    auto pending = lookup().value().invoke([&](SessionPort& port) {
+        return port.submit({sessionId, "s4", "Fourth prompt", route});
+    });
+    until([&] { return strategy->requests.size() == 3; }, "No automatic preparation");
+    wait(summaries.invoke([&](SessionSummaryPort& port) { return port.cancelPreview(sessionId); }));
+    require(strategy->requests.last().cancel.isCancellationRequested(), "Preparation cancellation not forwarded");
+    strategy->done.resolve();
+    wait(pending, false);
+    require(!summary.busy && view.turns.size() == 3 && summary.activeText == "automatic" &&
+            gateway->requests.size() == count, "Cancelled preparation wrote a turn");
+    require(compact.retire().hasValue(), "Strategy retirement failed");
+    until([&] { return !summary.available; }, "Strategy retirement not observed");
+    wait(preview(), false);
+    wait(summaries.invoke([&](SessionSummaryPort& port) { return port.restore(sessionId); }));
+    send({sessionId, "s4", "Fourth prompt", route});
+    require(gateway->requests.last().messages.size() == 7, "Restored history unavailable after strategy removal");
+
+    SubmitIntent file{sessionId, "file", "Review file", route};
+    file.file = SessionFile{scoped, "wrong", "nested/file.txt", files->digest, route.endpoint, route.model};
+    submit(file, false);
+    file.file->rootIdentity = "verified-identity";
+    file.file->relativeFile = "../file.txt";
+    submit(file, false);
+    require(!files->reads, "Unverified file read");
+    file.file->relativeFile = "nested/file.txt";
+    files->data = "changed";
+    submit(file, false);
+    files->data = "File contents";
+    send(file);
+    const auto& material = gateway->requests.last().materials;
+    require(material.size() == 1 && material.front().text == files->data && material.front().name == "file.txt",
+            "Verified material missing");
+    gateway->route.imageInputEnabled = true;
+    ++gateway->route.revision;
+    SubmitIntent image{sessionId, "image", "Explain image", gateway->route};
+    image.image = SessionImage{"sample.jpg", QByteArray::fromHex("ffd8ff01ffd9"), "image/jpeg", "changed", route.endpoint};
+    submit(image, false);
+    image.image->approvedModel = route.model;
+    send(image);
+    require(gateway->requests.last().image && gateway->requests.last().image->bytes == image.image->bytes &&
+            gateway->requests.last().materials.isEmpty(), "Image missing or prior material resent");
+    send({sessionId, "last", "Follow-up", gateway->route});
+    require(!gateway->requests.last().image && gateway->requests.last().materials.isEmpty(), "Prior attachment resent");
+    command({SessionAction::SetWorkspaceRoot, scoped, {}});
+    require(view.workspaces.first().rootIdentity.isEmpty(), "Workspace root was not cleared");
+    require(fileService.retire().hasValue(), "Files retirement failed");
+    watch.reset();
     observer.reset();
     wait(instance.stop());
     require(provider.retire().hasValue(), "Cannot retire gateway");

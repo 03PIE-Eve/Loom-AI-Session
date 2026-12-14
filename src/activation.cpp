@@ -5,7 +5,7 @@ namespace pr = plugin_runtime;
 using namespace ports;
 
 template<class Port, class Setter>
-static pr::Task<void> bindOptional(pr::Context owner, const char* key, std::shared_ptr<SessionService> session, Setter set)
+static auto bindOptional(pr::Context owner, const char* key, std::shared_ptr<SessionService> session, Setter set)
 {
     pr::Runtime watcher([session, set, key](pr::Context context) {
         const auto found = context.consume<Port>({key});
@@ -21,8 +21,7 @@ static pr::Task<void> bindOptional(pr::Context owner, const char* key, std::shar
         }, key);
         return effect.hasValue() ? effect.value().ready() : pr::failedTask(effect.error());
     }, {pr::ServiceRequirement::of<Port>({key})});
-    const auto child = owner.inject(watcher);
-    return child.hasValue() ? pr::completedTask() : pr::failedTask(child.error());
+    return owner.inject(watcher);
 }
 
 pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QString profile)
@@ -44,9 +43,9 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         auto summary = context.provide<SessionSummaryPort>({sessionSummaryKey}, session);
         if (!summary.hasValue()) return pr::failedTask(summary.error());
         const auto strategy = bindOptional<CompactionPort>(context, compactionKey, session, &SessionService::strategy);
-        if (!strategy.tryResult()->hasValue()) return strategy;
+        if (!strategy.hasValue()) return pr::failedTask(strategy.error());
         const auto files = bindOptional<WorkspaceFilesPort>(context, workspaceFilesKey, session, &SessionService::files);
-        if (!files.tryResult()->hasValue()) return files;
+        if (!files.hasValue()) return pr::failedTask(files.error());
         return effect.value().ready();
     }, {pr::ServiceRequirement::of<GatewayPort>({gatewayKey})},
        {pr::ServiceOutput::of<SessionPort>({sessionKey}), pr::ServiceOutput::of<SessionSummaryPort>({sessionSummaryKey})});

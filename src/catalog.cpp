@@ -75,7 +75,11 @@ void SessionService::Catalog::apply(HistoryStore& store, const SessionCommand& c
         filter.clear();
         break;
     }
-    case SessionAction::CreateWorkspace: store.createWorkspace(command.value); break;
+    case SessionAction::CreateWorkspace:
+        pendingWorkspace = store.createWorkspace(command.value);
+        selection.clear();
+        filter.clear();
+        break;
     case SessionAction::RenameWorkspace: store.renameWorkspace(id, command.value); break;
     case SessionAction::RemoveWorkspace:
         store.removeWorkspace(id);

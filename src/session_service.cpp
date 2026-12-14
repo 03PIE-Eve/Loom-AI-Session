@@ -24,30 +24,7 @@ bool sameRoute(const ModelRoute& a, const ModelRoute& b)
         && a.imageInputEnabled == b.imageInputEnabled && a.hasCredential == b.hasCredential;
 }
 
-QVector<ChatMessage> previousMessages(HistoryStore& db, const HistorySubmission& input)
-{
-    QVector<ChatMessage> messages;
-    if (input.conversationId.isEmpty()) return messages;
-    const auto conversation = db.conversation(input.conversationId);
-    if (!conversation || conversation->archived)
-        throw std::runtime_error("Select an active conversation before sending");
-    for (const auto& turn : db.turns(input.conversationId, HistoryTurnScope::OrdinaryContext)) {
-        if (turn.status != "completed") continue;
-        if (turn.endpoint != input.endpoint || turn.provider != input.provider)
-            throw std::runtime_error("模型端点已更改，请新建会话，原历史不会发送到新端点。");
-        messages.append({QStringLiteral("user"), turn.prompt});
-        messages.append({QStringLiteral("assistant"), turn.text});
-    }
-    return messages;
 }
-}
-
-struct SessionService::Run {
-    HistoryAdmission admission;
-    pr::CancellationSource stop;
-    QString draft;
-    bool finishing = false;
-};
 
 SessionService::SessionService(pr::ServiceRef<GatewayPort> gateway, HistoryLocation location, QString profile)
     : location_(std::move(location)), profile_(std::move(profile)), gateway_(std::move(gateway)),
@@ -84,6 +61,7 @@ Task SessionService::stop()
         observers_.clear();
         summaryObservers_.clear();
         invalidatePreview();
+        if (admission_) admission_->requestCancel();
         if (rootChange_) rootChange_->requestCancel();
         for (const auto& run : runs_) run->stop.requestCancel();
         closeWhenIdle();
@@ -93,7 +71,7 @@ Task SessionService::stop()
 
 void SessionService::closeWhenIdle()
 {
-    if (!stopping_ || closing_ || pending_ || admissions_ || manual_ || rootChange_ || !runs_.isEmpty()) return;
+    if (!stopping_ || closing_ || pending_ || admission_ || manual_ || rootChange_ || !runs_.isEmpty()) return;
     closing_ = true;
     lane_.close().thenOn(scheduler_, [closed = closed_](const pr::Result<void>& result) {
         if (result.hasValue()) closed.resolve();
@@ -121,7 +99,7 @@ void SessionService::onDisk(HistoryLane::Work work, HistoryLane::Error error)
 Task SessionService::openDirectory(QString directory, bool initial)
 {
     if (!QDir::isAbsolutePath(directory)) return invalid(tr("请选择绝对路径。"));
-    if (switching_ || admissions_ || manual_ || rootChange_ || !runs_.isEmpty()) return invalid(tr("请等当前操作结束后再切换历史库。"));
+    if (switching_ || admission_ || manual_ || rootChange_ || !runs_.isEmpty()) return invalid(tr("请等当前操作结束后再切换历史库。"));
     if (!initial && location_.choiceFile.isEmpty()) return invalid(tr("当前实例已指定历史目录。"));
     pr::Promise<void> done;
     switching_ = true;
@@ -200,6 +178,7 @@ void SessionService::replace(ViewState state)
 Task SessionService::command(SessionCommand command)
 {
     if (retiring() || switching_) return invalid(tr("会话服务不可用。"));
+    if (admission_ && command.action != SessionAction::Search) return invalid(tr("正在准备本轮上下文。"));
     if (command.action == SessionAction::OpenHistory) return openDirectory(command.value, false);
     if (command.action == SessionAction::SetWorkspaceRoot) return changeRoot(std::move(command));
     pr::Promise<void> done;
@@ -211,46 +190,6 @@ Task SessionService::command(SessionCommand command)
             done.resolve();
         };
     }, [done](const QString& reason) {
-        done.reject(pr::makeError(pr::ErrorCode::InvalidArgument, reason.toStdString()));
-    });
-    return done.task();
-}
-
-Task SessionService::submit(SubmitIntent intent)
-{
-    if (retiring() || switching_) return invalid(tr("会话服务不可用。"));
-    if (intent.text.trimmed().isEmpty() || intent.submissionId.isEmpty())
-        return invalid(tr("消息和提交标识不能为空。"));
-    ModelRoute route;
-    const auto access = gateway_.withService([&](GatewayPort& gateway) { route = gateway.current(); });
-    if (!access.hasValue()) return pr::failedTask(access.error());
-    if (route.model.trimmed().isEmpty() || route.endpoint.trimmed().isEmpty() || !sameRoute(route, intent.route))
-        return invalid(tr("请确认当前模型和端点后重试。"));
-
-    pr::Promise<void> done;
-    ++admissions_;
-    onDisk([this, intent = std::move(intent), done](HistoryLane::Storage& db) {
-        if (!db) throw std::runtime_error("History is not open");
-        HistorySubmission input{intent.sessionId, intent.submissionId, intent.text, QStringLiteral("vllm"),
-                                intent.route.model, intent.route.endpoint};
-        if (input.conversationId.isEmpty())
-            input.workspaceId = intent.workspaceId.isEmpty() ? catalog_.pendingWorkspace : intent.workspaceId;
-        auto previous = previousMessages(*db, input);
-        previous.append({QStringLiteral("user"), input.prompt});
-        auto run = std::make_shared<Run>();
-        run->admission = db->submit(input, {}, [this] { return lifetime_.isCancellationRequested(); });
-        catalog_.selection = run->admission.conversationId;
-        catalog_.filter.clear();
-        GatewayRequest request{intent.route, std::move(previous), run->stop.token()};
-        return [this, done, run, request = std::move(request), state = catalog_.read(*db)]() mutable {
-            --admissions_;
-            if (!run->admission.replayed) runs_.insert(run->admission.runId, run);
-            replace(std::move(state));
-            done.resolve();
-            if (!run->admission.replayed) dispatch(run, std::move(request));
-        };
-    }, [this, done](const QString& reason) {
-        --admissions_;
         done.reject(pr::makeError(pr::ErrorCode::InvalidArgument, reason.toStdString()));
     });
     return done.task();
@@ -323,6 +262,14 @@ Task SessionService::cancel(QString runId)
 void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outcome, QString text, ModelUsage usage)
 {
     run->finishing = true;
+    const auto& preparation = run->preparation;
+    if (preparation.totalTokens <= std::numeric_limits<qint64>::max() - usage.totalTokens) {
+        usage.inputTokens += preparation.inputTokens;
+        usage.outputTokens += preparation.outputTokens;
+        usage.totalTokens += preparation.totalTokens;
+        usage.reportedCalls += preparation.reportedCalls;
+        usage.completedCalls += preparation.completedCalls;
+    }
     const auto admission = run->admission;
     onDisk([this, admission, outcome, text = std::move(text), usage](HistoryLane::Storage& db) {
         if (!db->finish(admission.runId, admission.attemptId, outcome, text, {}, usage))

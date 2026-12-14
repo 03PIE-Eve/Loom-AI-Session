@@ -17,6 +17,7 @@ Task denied(const QString& message)
 
 void SessionService::files(std::optional<pr::ServiceRef<WorkspaceFilesPort>> ref)
 {
+    if (reading_ && admission_) admission_->requestCancel();
     if (rootChange_) rootChange_->requestCancel();
     files_ = std::move(ref);
 }
@@ -63,6 +64,7 @@ Task SessionService::changeRoot(SessionCommand command)
 
 void SessionService::strategy(std::optional<pr::ServiceRef<CompactionPort>> ref)
 {
+    if (preparingSummary_ && admission_) admission_->requestCancel();
     invalidatePreview();
     strategy_ = std::move(ref);
     summaries_.available = strategy_.has_value();
@@ -110,6 +112,7 @@ void SessionService::invalidatePreview()
 Task SessionService::cancelPreview(QString sessionId)
 {
     if (sessionId.isEmpty() || sessionId != summaries_.sessionId) return denied(tr("会话已变更。"));
+    if (preparingSummary_ && admission_) admission_->requestCancel();
     invalidatePreview();
     publishSummary();
     return pr::completedTask();
@@ -117,7 +120,7 @@ Task SessionService::cancelPreview(QString sessionId)
 
 Task SessionService::preview(QString id, QString end, ModelRoute route)
 {
-    if (retiring() || switching_ || admissions_ || !strategy_ || !authorized(route) || snapshot_.busy ||
+    if (retiring() || switching_ || admission_ || !strategy_ || !authorized(route) || snapshot_.busy ||
         summaries_.busy || id.isEmpty() || id != snapshot_.selectedId || end.isEmpty())
         return denied(tr("当前会话、模型或压缩服务不可用。"));
     invalidatePreview();
@@ -195,7 +198,7 @@ Task SessionService::restore(QString id)
 
 Task SessionService::writeSummary(std::optional<HistorySummary> candidate)
 {
-    if (retiring() || switching_ || admissions_ || snapshot_.busy || summaries_.busy) return denied(tr("会话正忙。"));
+    if (retiring() || switching_ || admission_ || snapshot_.busy || summaries_.busy) return denied(tr("会话正忙。"));
     const auto id = snapshot_.selectedId;
     invalidatePreview();
     summaries_.busy = true;

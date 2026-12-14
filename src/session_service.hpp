@@ -32,7 +32,14 @@ private:
     using Observer = std::function<void(const ports::SessionSnapshot&)>;
     using SummaryObserver = std::function<void(const ports::SummarySnapshot&)>;
     struct ViewState : ports::SessionSnapshot { QString active; };
-    struct Run;
+    struct Run {
+        HistoryAdmission admission;
+        plugin_runtime::CancellationSource stop;
+        QString draft;
+        ModelUsage preparation;
+        bool finishing = false;
+    };
+    struct Admission;
     struct Catalog {
         QString directory, selection, filter, pendingWorkspace;
         ViewState read(HistoryStore&) const;
@@ -65,7 +72,9 @@ private:
     plugin_runtime::Promise<void> closed_;
     QTimer retirementCheck_;
     bool switching_ = false, stopping_ = false, closing_ = false;
-    int pending_ = 0, admissions_ = 0;
+    int pending_ = 0;
+    std::shared_ptr<plugin_runtime::CancellationSource> admission_;
+    bool preparingSummary_ = false, reading_ = false;
     ports::SessionSnapshot snapshot_;
     QVector<std::weak_ptr<Observer>> observers_;
     QHash<QString, std::shared_ptr<Run>> runs_;

@@ -425,6 +425,8 @@ public:
     void setArchived(const QString& id, bool archived);
     void setPreferredPreset(const QString& id, const QString& presetId);
     QString branchFrom(const QString& completedRunId, const QString& title = {});
+    // A repeated command must not trigger a second model call to prepare context.
+    std::optional<HistoryAdmission> priorSubmission(const HistorySubmission&) const;
     HistoryAdmission submit(const HistorySubmission& submission, const std::optional<HistorySummaryUpdate>& = {},
                             const std::function<bool()>& cancelled = {});
     HistoryAdmission retry(const QString& taskId, const QString& requestKey, const QByteArray& approvedImageSha256 = {});
