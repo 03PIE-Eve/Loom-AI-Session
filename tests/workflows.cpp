@@ -24,6 +24,36 @@ public:
     }
 };
 
+class Board final : public TeamTextBoardPort {
+public:
+    TeamTextIdentity owner;
+    pr::CancellationToken token;
+    pr::Promise<void> ready;
+    std::shared_ptr<std::optional<TeamTextBoardSnapshot>> target;
+    Task inspect(TeamTextIdentity identity, pr::CancellationToken stop,
+                 std::shared_ptr<std::optional<TeamTextBoardSnapshot>> output) override
+    {
+        require(!target, "Overlapping team board inspections");
+        owner = identity;
+        target = output;
+        token = stop;
+        ready = pr::Promise<void>();
+        return ready.task();
+    }
+    void reply(WorkflowStatus reviewer, WorkflowStatus summary, bool forged = false)
+    {
+        TeamTextBoardSnapshot snapshot{owner};
+        for (auto role : {TeamTextRole::Reviewer, TeamTextRole::Summarizer}) {
+            snapshot.roles.append({{owner, role, teamTextChildId(owner, role)},
+                {teamTextRoleId(role), "private role label", role == TeamTextRole::Reviewer ? reviewer : summary}});
+        }
+        if (forged) snapshot.roles[0].child.childId = "another-run";
+        *target = snapshot;
+        target.reset();
+        ready.resolve();
+    }
+};
+
 class Workflow final : public WorkflowTemplatePort {
 public:
     int starts = 0, resumes = 0, cancels = 0;
@@ -77,6 +107,7 @@ void verify()
     auto agent = std::make_shared<Agent>();
     auto gateway = std::make_shared<Gateway>();
     auto team = std::make_shared<Team>();
+    auto board = std::make_shared<Board>();
     auto workflow = std::make_shared<Workflow>();
     agent->catalog = {{"delegated-review", "Review"}};
     auto model = kernel.services().stage<GatewayPort>({gatewayKey}, gateway).value();
@@ -84,6 +115,8 @@ void verify()
     auto harness = kernel.services().stage<HarnessPort>({harnessKey}, std::make_shared<Harness>()).value();
     auto menu = kernel.services().stage<AgentPresetPort>({agentPresetsKey}, agent).value();
     auto group = kernel.services().stage<TeamTextPort>({teamTextKey}, team).value();
+    auto observer = kernel.services().stage<TeamTextBoardPort>({teamTextBoardKey}, board).value();
+    require(observer.publish().hasValue(), "Board not mounted");
     auto templates = kernel.services().stage<WorkflowTemplatePort>({workflowTemplateKey}, workflow).value();
     require(model.publish().hasValue() && enhanced.publish().hasValue() && harness.publish().hasValue() &&
             menu.publish().hasValue() && group.publish().hasValue() && templates.publish().hasValue(), "Publish failed");
@@ -176,6 +209,47 @@ void verify()
     input.presetId = "team-text";
     wait(session.invoke([&](SessionPort& port) { return port.submit(input); }));
     until([&] { return team->output != nullptr; }, "No team");
+    const auto live = [&](const QString& reviewer, const QString& summary) {
+        if (!view.busy || !view.turns.last().answer.isEmpty() || !view.turns.last().pendingActionId.isEmpty() ||
+            view.selectedId != id || info.reports.size() != 2 || info.sessionId != id)
+            return false;
+        for (auto role : {TeamTextRole::Reviewer, TeamTextRole::Summarizer}) {
+            const auto& record = info.reports.at(role == TeamTextRole::Reviewer ? 0 : 1);
+            if (record.childId != teamTextChildId(team->identity, role) || record.role != teamTextRoleId(role) ||
+                record.runId != team->identity.owner.runId || record.prompt != input.text || record.model != route.model ||
+                !record.report.isEmpty() || !record.error.isEmpty() ||
+                record.status != (role == TeamTextRole::Reviewer ? reviewer : summary)) return false;
+        }
+        return true;
+    };
+    auto waitBoard = [&] {
+        until([&] { return board->target != nullptr; }, "No board inspection");
+        require(sameTeamTextIdentity(team->identity, board->owner), "Wrong board owner");
+    };
+    require(live("board-unavailable", "board-unavailable"), "Live links missing before board");
+    waitBoard();
+    board->reply(WorkflowStatus::Running, WorkflowStatus::Pending);
+    until([&] { return live("board-running", "board-pending"); }, "Claim status not visible");
+    waitBoard();
+    until([&] { return board->token.isCancellationRequested() && live("board-unavailable", "board-unavailable"); },
+          "Timed-out board did not clear progress");
+    board->reply(WorkflowStatus::Running, WorkflowStatus::Running);
+    waitBoard();
+    require(live("board-unavailable", "board-unavailable"), "Late board completion accepted");
+    board->reply(WorkflowStatus::Running, WorkflowStatus::Pending);
+    until([&] { return live("board-running", "board-pending"); }, "Claim status not restored");
+    waitBoard();
+    board->reply(WorkflowStatus::Completed, WorkflowStatus::Running, true);
+    until([&] { return live("board-unavailable", "board-unavailable"); }, "Forged board accepted");
+    waitBoard();
+    wait(session.invoke([&](SessionPort& port) { return port.command({SessionAction::Select, {}}); }));
+    require(board->token.isCancellationRequested() && info.reports.isEmpty(), "Stale board retained");
+    wait(session.invoke([&](SessionPort& port) { return port.command({SessionAction::Select, id}); }));
+    board->reply(WorkflowStatus::Running, WorkflowStatus::Running);
+    waitBoard();
+    require(live("board-unavailable", "board-unavailable"), "Late board restored stale progress");
+    board->reply(WorkflowStatus::Completed, WorkflowStatus::Running);
+    until([&] { return live("board-completed", "board-running"); }, "Progress not refreshed");
     auto roles = kernel.services().find<TeamTextModelPort>({teamTextModelKey}).value();
     for (const auto role : {TeamTextRole::Reviewer, TeamTextRole::Summarizer}) {
         const auto n = gateway->requests.size();
@@ -188,11 +262,21 @@ void verify()
         require(gateway->requests.last().messages.size() == 2, "Team shared prior history");
         gateway->respond("Review complete");
         wait(run);
+        require(live("board-completed", "board-running"), "Role body published before parent settlement");
         team->output->roles.append({child, TeamTextRoleStatus::Completed, TeamTextRoleError::None, output->text});
     }
+    waitBoard();
+    require(observer.retire().hasValue(), "Board retirement failed");
+    until([&] { return board->token.isCancellationRequested(); }, "Board lease not cancelled");
+    board->reply(WorkflowStatus::Completed, WorkflowStatus::Completed);
+    until([&] { return live("board-unavailable", "board-unavailable"); }, "Retired board erased live links");
     team->done.resolve();
     until([&] { return !view.busy; }, "Team stalled");
     require(info.reports.size() == 2 && info.inputTokens == 44, "Team report missing");
+    for (int i = 0; i < 2; ++i)
+        require(info.reports[i].childId == team->output->roles[i].child.childId &&
+                info.reports[i].status == "completed" && info.reports[i].report == "Review complete",
+                "Parent settlement lost role identity or body");
     input.submissionId = "delegate";
     input.presetId = "delegated-review";
     wait(session.invoke([&](SessionPort& port) { return port.submit(input); }));
@@ -201,10 +285,16 @@ void verify()
     agent->update({"delegation.started", "delegation_started", child});
     auto output = std::make_shared<AgentReply>();
     auto delegate = kernel.services().find<DelegatedReviewPort>({delegatedReviewKey}).value();
-    auto work = delegate.invoke([&](DelegatedReviewPort& port) { return port.review(agent->input.runId, child, {}, {}, output); });
+    auto work = delegate.invoke([&](DelegatedReviewPort& port) {
+        return port.review(agent->input.runId, child, {}, agent->stream, output);
+    });
     until([&] { return gateway->requests.size() == 5; }, "Reviewer not dispatched");
+    gateway->stream("Delegated");
+    require(view.turns.last().running && view.turns.last().answer == "Delegated" && info.reports.size() == 2,
+            "Parent streaming changed or delegated child report published early");
     gateway->respond("Delegated review");
     wait(work);
+    require(info.reports.size() == 2, "Delegated body published before settlement");
     agent->update({"delegation.completed", "delegation_completed", child});
     agent->finish(*output);
     until([&] { return !view.busy; }, "Delegation stalled");

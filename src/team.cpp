@@ -52,6 +52,19 @@ void SessionService::team(Binding<TeamTextPort> provider)
     refreshPresets();
 }
 
+void SessionService::teamBoard(TeamProgress::Binding service)
+{
+    teamProgress_.bind(std::move(service));
+    projectTeamProgress();
+}
+
+void SessionService::projectTeamProgress()
+{
+    if (retiring()) return;
+    auto next = details_.value;
+    if (teamProgress_.project(next)) details_.publish(std::move(next));
+}
+
 std::optional<TeamTextDefinition> SessionService::teamDefinition() const
 {
     if (!team_ || retiring()) return {};

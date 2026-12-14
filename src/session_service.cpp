@@ -26,8 +26,9 @@ bool sameRoute(const ModelRoute& a, const ModelRoute& b)
 
 }
 
-SessionService::SessionService(pr::ServiceRef<GatewayPort> gateway, HistoryLocation location, QString profile)
-    : location_(std::move(location)), profile_(std::move(profile)), gateway_(std::move(gateway)),
+SessionService::SessionService(pr::ServiceRef<GatewayPort> gateway, HistoryLocation location, QString profile,
+                               std::shared_ptr<RunDiagnostics> diagnostics)
+    : diagnostics_(std::move(diagnostics)), location_(std::move(location)), profile_(std::move(profile)), gateway_(std::move(gateway)),
       scheduler_(std::make_shared<pr::qt::QtScheduler>(this))
 {
     // The runtime can revoke a lease before our cleanup runs. Signal the worker
@@ -38,6 +39,11 @@ SessionService::SessionService(pr::ServiceRef<GatewayPort> gateway, HistoryLocat
             if (run->fileReview && (run->stop.token().isCancellationRequested() || !currentReview(*run->fileReview)))
                 run->fileReview->cancel();
         if (retiring()) stop();
+        else if (teamProgress_.active()) {
+            const auto observed = std::any_of(details_.observers.cbegin(), details_.observers.cend(),
+                                              [](const auto& weak) { return !weak.expired(); });
+            if (teamProgress_.poll(observed)) projectTeamProgress();
+        }
     });
     connect(&presetCheck_, &QTimer::timeout, this, &SessionService::refreshPresets);
 }
@@ -73,6 +79,7 @@ Task SessionService::stop()
         observers_.clear();
         summaryObservers_.clear();
         details_.observers.clear();
+        teamProgress_.select({});
         workflowView_.observers.clear();
         goalView_.observers.clear();
         titlePermission_.requestCancel();
@@ -109,6 +116,7 @@ void SessionService::closeWhenIdle()
 
 void SessionService::onDisk(HistoryLane::Work work, HistoryLane::Error error)
 {
+    if (diagnostics_) work = diagnostics_->observe(lane_, std::move(work));
     ++pending_;
     lane_.post([this, work = std::move(work)](HistoryLane::Storage& db) {
         auto delivered = work(db);
@@ -239,6 +247,19 @@ void SessionService::replace(ViewState state)
     publishSummary();
     if (!retiring()) {
         refreshTemplates(state.workflows);
+        std::optional<TeamTextIdentity> selected;
+        if (const auto& team = state.liveTeam) {
+            const auto run = runs_.value(team->identity.owner.runId);
+            if (run && run->team && sameTeamTextIdentity(*run->team, team->identity)) {
+                selected = team->identity;
+                // Only the parent transaction can seal and expose role bodies.
+                for (auto role : {TeamTextRole::Reviewer, TeamTextRole::Summarizer})
+                    state.details.reports.append({selected->owner.runId, teamTextChildId(*selected, role),
+                        teamTextRoleId(role), team->prompt, {}, team->model, "board-unavailable", {}});
+            }
+        }
+        teamProgress_.select(std::move(selected));
+        teamProgress_.project(state.details);
         details_.publish(std::move(state.details));
         workflowView_.publish(std::move(state.workflows));
         publishGoal();

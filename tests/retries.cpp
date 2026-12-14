@@ -39,6 +39,15 @@ void eligibility()
     turn.status = "failed";
     turn.materials.append({"selection.txt", "selected", true, turn.endpoint, "file", QByteArray(64, 'a')});
     require(eligible(), "An approved excerpt was not offered");
+    turn.mode = "agent";
+    turn.presetId = "material-workflow";
+    require(!eligible(), "Scheduled or copied work exposed a manual retry");
+    turn.workflowDecision = HistoryTurn::ReadDecision::Blocked;
+    require(!eligible(), "Denied workflow exposed a retry");
+    turn.workflowDecision = HistoryTurn::ReadDecision::Allowed;
+    require(eligible(), "Approved manual workflow cannot be retried");
+    turn.mode = "direct";
+    turn.presetId.clear();
     turn.materials.first().allowModelSend = false;
     require(!eligible(), "A revoked file remained eligible");
     turn.materials.first().allowModelSend = true;

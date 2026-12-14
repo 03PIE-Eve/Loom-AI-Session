@@ -234,7 +234,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             if (self->retry) {
                 if (self->owner.catalog_.selection != input.conversationId)
                     throw std::runtime_error("请在原会话中重试。");
-                restoreRetry(*db, *self->retry, input, self->request);
+                restoreRetry(*db, *self->retry, input, self->request, self->run->agent.get());
                 // Only the original task is authorized. Never prepare fresh
                 // context, run automatic compaction or re-read a source file.
                 return self->commit(*db);
@@ -557,7 +557,8 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
         (intent.sessionId != snapshot_.selectedId || archived_ ||
          (!intent.workspaceId.isEmpty() && intent.workspaceId != snapshot_.selectedWorkspaceId)))
         return invalid(tr("请在原会话和工作区内制定计划。"));
-    const bool attachment = intent.file.has_value() || intent.document.has_value();
+    const bool attachment = intent.file.has_value() || intent.document.has_value() ||
+        (retry && !retry->materialId.isEmpty());
     if (isWorkspaceSearchSkillPreset(intent.presetId) != skill.has_value())
         return invalid(tr("工作区检索审阅需要单独确认技能版本和目录。"));
     if (!intent.presetId.isEmpty() && (!intent.agent || intent.search.has_value() != skill.has_value() || intent.image ||

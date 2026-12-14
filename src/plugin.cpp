@@ -24,7 +24,11 @@ public:
         const auto profile = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         auto location = directory.isUndefined() ? loom_ai::defaultHistoryLocation(profile, QCoreApplication::arguments())
                                                : loom_ai::HistoryLocation{directory.toString(), {}};
-        return loom_ai::activateSession(std::move(context), std::move(location), profile);
+        std::shared_ptr<loom_ai::RunDiagnostics> diagnostics;
+#ifdef LOOM_AI_SESSION_HAS_OUTPUT
+        diagnostics = loom_ai::attachDiagnosticOutput(context);
+#endif
+        return loom_ai::activateSession(std::move(context), std::move(location), profile, std::move(diagnostics));
     }
 };
 

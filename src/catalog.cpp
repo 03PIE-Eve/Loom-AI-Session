@@ -78,6 +78,13 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
             if (report) info.reports.append({link.runId, link.childId, teamTextRoleId(report->role), report->prompt,
                                              report->report, report->model, report->status, report->error});
         }
+        const auto running = std::find_if(state.turns.crbegin(), state.turns.crend(), [](const SessionTurn& turn) {
+            return turn.running && turn.agent && turn.presetId == "team-text";
+        });
+        if (running != state.turns.crend()) {
+            auto team = store.teamBoardRun(selection, running->runId, owner->archived, owner->workspaceId);
+            if (team && team->live) state.liveTeam = std::move(team);
+        }
         for (const auto& item : store.workflows(selection, owner->archived, owner->workspaceId)) {
             if (!item.revoked) state.workflows.workflows.append(item.snapshot);
         }

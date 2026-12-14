@@ -27,14 +27,16 @@ static auto bindOptional(pr::Context owner, const char* key, std::shared_ptr<Ses
     return owner.inject(watcher);
 }
 
-pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QString profile)
+pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QString profile,
+                               std::shared_ptr<RunDiagnostics> diagnostics)
 {
     // A missing model leaves only the publisher waiting. Rebinding creates
     // a new session generation after the previous SQLite writer has drained.
-    pr::Runtime publisher([location = std::move(location), profile = std::move(profile)](pr::Context context) {
+    pr::Runtime publisher([location = std::move(location), profile = std::move(profile),
+                           diagnostics = std::move(diagnostics)](pr::Context context) {
         const auto gateway = context.consume<GatewayPort>({gatewayKey});
         if (!gateway.hasValue()) return pr::failedTask(gateway.error());
-        auto session = std::make_shared<SessionService>(gateway.value(), location, profile);
+        auto session = std::make_shared<SessionService>(gateway.value(), location, profile, diagnostics);
         auto effect = context.effect([session](pr::EffectSetupContext setup) {
             auto cleanup = setup.addCleanup([session] { return session->stop(); });
             if (!cleanup.hasValue()) return pr::failedTask(cleanup.error());
@@ -118,6 +120,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!schedules.hasValue()) return pr::failedTask(schedules.error());
         const auto team = bindOptional<TeamTextPort>(context, teamTextKey, session, &SessionService::team);
         if (!team.hasValue()) return pr::failedTask(team.error());
+        const auto board = bindOptional<TeamTextBoardPort>(context, teamTextBoardKey, session, &SessionService::teamBoard);
+        if (!board.hasValue()) return pr::failedTask(board.error());
         const auto templates = bindOptional<WorkflowTemplatePort>(context, workflowTemplateKey, session, &SessionService::workflow);
         if (!templates.hasValue()) return pr::failedTask(templates.error());
         const auto question = bindOptional<UserQuestionPort>(context, userQuestionKey, session, &SessionService::questions);

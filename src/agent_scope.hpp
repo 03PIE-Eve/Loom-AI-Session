@@ -43,6 +43,9 @@ struct AgentScope {
     ports::WorkspaceSearchScope directory;
     bool calling = false;
     bool workflowRead = false;
+    // Filled on the history lane for a confirmed retry. No inherited live tickets.
+    QSet<QString> earlierWorkflowRuns;
+    QString approvedWorkflowRun;
     bool workflowChecked() const { return workflowRead && checked_.contains("workflow-read"); }
     const QJsonArray& issuedCalls() const { return calls_; }
     void issueGoalSearch(QJsonArray calls) { calls_ = std::move(calls); }
