@@ -1,5 +1,6 @@
 #pragma once
 #include "model_usage.hpp"
+#include "workspace_search_admission.hpp"
 #include <loom_ai/gateway.hpp>
 #include <loom_ai/ports.hpp>
 #include <QHash>
@@ -15,7 +16,11 @@ struct AgentScope {
     QVector<ports::Material> materials;
     QVector<ports::ToolDescription> tools;
     ModelUsage usage;
+    std::shared_ptr<WorkspaceSearchAdmission> search;
+    ports::WorkspaceSearchScope directory;
     bool calling = false;
+    const QJsonArray& issuedCalls() const { return calls_; }
+    bool followup() const { return !calls_.isEmpty(); }
 
     bool accepts(const ports::ModelStep&) const;
     bool record(const ports::ModelStep&, const ports::ModelReply&, qint64 inputTokens, qint64 outputTokens);

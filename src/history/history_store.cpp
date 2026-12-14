@@ -182,6 +182,7 @@ QByteArray fingerprint(const HistorySubmission& input)
     field(input.model);
     field(input.endpoint);
     field(input.mode);
+    if (!input.searchScopeSha256.isEmpty()) stream << input.searchScopeSha256;
     for (const auto& material : input.materials) {
         field(material.name);
         stream << digest(material.content) << material.allowModelSend;

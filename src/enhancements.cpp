@@ -20,6 +20,7 @@ void SessionService::files(std::optional<pr::ServiceRef<WorkspaceFilesPort>> ref
     if (reading_ && admission_) admission_->requestCancel();
     if (rootChange_) rootChange_->requestCancel();
     files_ = std::move(ref);
+    searchChanged();
 }
 
 Task SessionService::changeRoot(SessionCommand command)

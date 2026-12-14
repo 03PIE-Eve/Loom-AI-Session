@@ -39,8 +39,9 @@ const Material* AgentScope::material(const QString& id) const
 
 bool AgentScope::accepts(const ModelStep& step) const
 {
-    if (calling || completed_ || step.cancel.isCancellationRequested() || step.tools.size() != tools.size() ||
+    if (calling || completed_ || step.cancel.isCancellationRequested() || (!search && step.tools.size() != tools.size()) ||
         step.continuation.size() != prefix_.size() + calls_.size()) return false;
+    if (search && !search->canBeginModelCall(step.tools, followup())) return false;
     for (int i = 0; i < tools.size(); ++i) {
         const auto& frozen = tools[i];
         const auto& current = step.tools[i];
@@ -55,9 +56,14 @@ bool AgentScope::accepts(const ModelStep& step) const
         const auto wire = call.value("id").toString();
         const auto item = material(materialId(call));
         const auto reply = step.continuation.at(prefix_.size() + i).toObject();
-        if (!item || !checked_.contains(wire) || reply.size() != 3 || reply.value("role") != "tool" ||
-            reply.value("tool_call_id") != wire || !reply.value("content").isString() ||
-            !matches(*item, reply.value("content").toString())) return false;
+        if (reply.size() != 3 || reply.value("role") != "tool" || reply.value("tool_call_id") != wire ||
+            !reply.value("content").isString()) return false;
+        if (search) {
+            const auto name = call.value("function").toObject().value("name").toString();
+            if (!search->verifyContinuation(name, wire, reply.value("content").toString())) return false;
+            continue;
+        }
+        if (!item || !checked_.contains(wire) || !matches(*item, reply.value("content").toString())) return false;
         refs.insert(item->id);
     }
     return matches(step.referencedMaterials, refs);
@@ -69,10 +75,12 @@ bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 i
         inputTokens > std::numeric_limits<qint64>::max() - usage.totalTokens ||
         outputTokens > std::numeric_limits<qint64>::max() - usage.totalTokens - inputTokens) return false;
     QSet<QString> wires;
+    if (search && (!search->current() || !search->validResponse(reply.toolCalls) ||
+        (reply.toolCalls.isEmpty() && reply.text.trimmed().isEmpty()))) return false;
     for (const auto& entry : reply.toolCalls) {
         const auto call = entry.toObject();
         const auto wire = call.value("id").toString();
-        if (wire.isEmpty() || wires.contains(wire) || tools.isEmpty() || !material(materialId(call))) return false;
+        if (wire.isEmpty() || wires.contains(wire) || (!search && (tools.isEmpty() || !material(materialId(call))))) return false;
         wires.insert(wire);
     }
     ++usage.completedCalls;
@@ -86,6 +94,7 @@ bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 i
     references_ = QSet<QString>(step.referencedMaterials.cbegin(), step.referencedMaterials.cend());
     prefix_ = step.continuation;
     calls_ = reply.toolCalls;
+    if (search) search->finishModelCall(calls_);
     completed_ = calls_.isEmpty();
     if (completed_) finalText_ = reply.text;
     else prefix_.append(QJsonObject{{"role", "assistant"}, {"content", reply.text}, {"tool_calls", calls_}});
@@ -118,6 +127,7 @@ QString AgentScope::reserve(const QString& action, const Material& metadata)
 
 QString AgentScope::approval(const QString& action) const
 {
+    if (search) return search->approvalLabel(action, baseline.route.model, baseline.route.endpoint);
     const auto read = reads_.constFind(action);
     if (read == reads_.cend() || read->approved) return {};
     const auto file = material(read->id);
@@ -128,6 +138,7 @@ QString AgentScope::approval(const QString& action) const
 
 bool AgentScope::decide(const QString& action, bool allow)
 {
+    if (search) return search->approve(action, allow);
     const auto read = reads_.find(action);
     if (read == reads_.end() || read->approved) return false;
     if (allow) read->approved = true;

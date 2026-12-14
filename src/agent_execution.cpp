@@ -65,6 +65,8 @@ bool SessionService::activeAgent(const std::shared_ptr<Run>& run) const
 void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest baseline)
 {
     auto& scope = *run->agent;
+    if (!scope.directory.workspaceId.isEmpty() && !beginSearch(run, baseline))
+        return settle(run, HistoryOutcome::Failed, tr("工作区检索服务不可用。"));
     scope.baseline = std::move(baseline);
     if (!activeAgent(run)) return settle(run, HistoryOutcome::Cancelled, {});
     if (!scope.materials.isEmpty()) {
@@ -75,11 +77,17 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
                    scope.baseline.materialIds, {}, run->stop.token()};
     for (const auto& item : scope.materials) input.snapshots.append({item.id, item.name, {}, item.sha256});
     auto answer = std::make_shared<AgentReply>();
-    auto pending = agent_->invoke([this, run, input, answer](AgentPort& agent) {
-        if (!activeAgent(run)) return denied(tr("本次运行的授权已失效。"));
-        return agent.start(input, [this, run](const QString& delta) { stream(run, delta); },
-                           [this, run](const PublicUpdate& event) { update(run, event); }, answer);
-    });
+    const Delta delta = [this, run](const QString& part) { stream(run, part); };
+    const Update event = [this, run](const PublicUpdate& value) { update(run, value); };
+    auto pending = scope.search
+        ? searchService<AgentPresetPort>()->invoke([this, run, input, answer, delta, event](AgentPresetPort& presets) {
+            if (!activeAgent(run)) return denied(tr("本次检索的授权已失效。"));
+            return presets.start({input, workspaceSearchPreset}, delta, event, answer);
+        })
+        : agent_->invoke([this, run, input, answer, delta, event](AgentPort& agent) {
+            if (!activeAgent(run)) return denied(tr("本次运行的授权已失效。"));
+            return agent.start(input, delta, event, answer);
+        });
     pending.thenOn(scheduler_, [this, run, answer](const pr::Result<void>& status) {
         const auto& scope = *run->agent;
         if (retiring() || run->stop.token().isCancellationRequested() ||
@@ -90,6 +98,7 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
         if (!scope.finalReply(*answer))
             return settle(run, HistoryOutcome::Failed, tr("智能体返回的报告与已验证的模型结果不符。"), scope.usage);
         run->references = answer->references;
+        if (scope.search) collectSearchResult(run);
         settle(run, HistoryOutcome::Completed, answer->text, scope.usage);
     });
 }
@@ -97,14 +106,18 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
 Task SessionService::generate(ModelStep step, Delta delta, std::shared_ptr<ModelReply> output)
 {
     const auto run = runs_.value(step.runId);
-    if (!output || !activeAgent(run) || !run->agent->accepts(step))
+    if (!output || !activeAgent(run))
         return denied(tr("模型输入与本次运行或已批准的工具结果不符。"));
     auto& scope = *run->agent;
+    if (scope.search && scope.search->omitOptionalReadOffer() && step.tools.size() == 1 &&
+        step.tools.first().name == workspaceReadToolName) step.tools.clear();
+    if (!scope.accepts(step)) return denied(tr("模型步骤与已批准的工具结果不符。"));
     if (!scope.tools.isEmpty() && !sameTools(scope.tools, materialTools()))
         return denied(tr("材料读取工具已经变更。"));
-    scope.calling = true;
     auto request = scope.baseline;
     request.tools = scope.tools;
+    if (scope.search && !searchTools(step, request, scope)) return denied(tr("工作区工具作用范围已变更。"));
+    scope.calling = true;
     request.continuation = step.continuation;
     request.cancel = step.cancel;
     auto reply = std::make_shared<std::optional<pr::Result<GatewayReply>>>();

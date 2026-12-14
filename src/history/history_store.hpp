@@ -98,6 +98,7 @@ struct HistorySubmission {
     std::optional<HistoryImage> image;
     bool allowAutomaticTitle = false;
     std::optional<HistoryWorkspaceSearchSkillSelection> workspaceSearchSkill;
+    QByteArray searchScopeSha256;
 };
 
 struct HistoryAdmission {

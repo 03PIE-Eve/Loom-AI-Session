@@ -116,7 +116,32 @@ public:
     bool answer(const QString&, const QString&, bool) override { return false; }
 };
 
-class Agent final : public AgentPort {
+class Literal final : public WorkspaceSearchToolPort {
+public:
+    ToolDescription describe() const override { return {workspaceSearchToolName, "literal", {{"name", workspaceSearchToolName}}}; }
+    pr::Task<void> execute(WorkspaceSearchAction, pr::CancellationToken, Update, std::shared_ptr<ToolReply>) override
+    { return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, "Unexpected literal call")); }
+    bool answer(const QString&, const QString&, bool) override { return false; }
+};
+class Read final : public WorkspaceReadToolPort {
+public:
+    ToolDescription describe() const override { return workspaceReadToolDescription("read"); }
+    pr::Task<void> execute(WorkspaceReadAction, pr::CancellationToken, Update, std::shared_ptr<ToolReply>) override
+    { return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, "Unexpected read call")); }
+    bool answer(const QString&, const QString&, bool) override { return false; }
+};
+class Artifacts final : public WorkspaceSearchArtifactPort {
+public:
+    WorkspaceSearchArtifactKey key;
+    QByteArray bytes = "{\"hits\":[]}";
+    pr::Result<WorkspaceSearchArtifact> open(const WorkspaceSearchArtifactKey& requested) override
+    {
+        using Result = pr::Result<WorkspaceSearchArtifact>;
+        if (requested.id != key.id) return Result::failure(pr::makeError(pr::ErrorCode::InvalidArgument, "Wrong artifact"));
+        return Result::success({bytes, workspaceSearchArtifactDigest(bytes)});
+    }
+};
+class Agent final : public AgentPort, public AgentPresetPort {
 public:
     RunInput input;
     Delta stream;
@@ -124,6 +149,12 @@ public:
     std::shared_ptr<AgentReply> reply;
     pr::Promise<void> done;
     std::optional<bool> decision;
+    QVector<AgentPreset> presets() const override { return {{workspaceSearchPreset, "Search"}}; }
+    pr::Task<void> start(PresetRunInput input, Delta delta, Update sink, std::shared_ptr<AgentReply> output) override
+    {
+        require(input.presetId == workspaceSearchPreset, "Unexpected preset");
+        return start(input.run, delta, sink, output);
+    }
     pr::Task<void> start(RunInput current, Delta delta, Update sink, std::shared_ptr<AgentReply> output) override
     {
         input = std::move(current);
@@ -137,7 +168,7 @@ public:
     }
     bool answer(const QString& run, const QString& action, bool allow) override
     {
-        if (input.runId != run || action != "action" || decision) return false;
+        if (input.runId != run || (action != "action" && action != "read") || decision) return false;
         decision = allow;
         return true;
     }
@@ -475,6 +506,115 @@ void verify()
                 turn.references == step.referencedMaterials && turn.inputTokens == 21 && turn.outputTokens == 9 &&
                 turn.materialName == "file.txt" && turn.agent, "Reopened report or accounting missing");
     }
+    auto literal = std::make_shared<Literal>();
+    auto read = std::make_shared<Read>();
+    auto artifacts = std::make_shared<Artifacts>();
+    auto literalBinding = kernel.services().stage<WorkspaceSearchToolPort>({workspaceSearchToolKey}, literal).value();
+    auto readBinding = kernel.services().stage<WorkspaceReadToolPort>({workspaceReadToolKey}, read).value();
+    auto artifactBinding = kernel.services().stage<WorkspaceSearchArtifactPort>({workspaceSearchArtifactKey}, artifacts).value();
+    auto presetBinding = kernel.services().stage<AgentPresetPort>({agentPresetsKey}, agent).value();
+    require(literalBinding.publish().hasValue() && readBinding.publish().hasValue() && artifactBinding.publish().hasValue() &&
+            presetBinding.publish().hasValue(), "Search services not published");
+    until([&] { return view.searchAvailable; }, "Search not enabled");
+    auto searching = enhanced;
+    searching.submissionId = "search";
+    searching.search = SessionSearch{scoped, "verified-identity", "nested"};
+    submit(searching, false);
+    searching.file.reset();
+    submit(searching);
+    until([&] { return agent->input.runId == view.turns.last().runId; }, "Search did not start");
+    auto searchId = agent->input.runId;
+    ModelStep step{searchId, {}, {literal->describe()}, {}, agent->input.cancel};
+    auto output = std::make_shared<ModelReply>();
+    auto execute = [&](QString wire, QJsonObject arguments) {
+        const auto number = gateway->requests.size();
+        auto task = ask(step, output);
+        until([&] { return gateway->requests.size() == number + 1 || task.isReady(); }, "Workspace model call absent");
+        require(gateway->requests.size() == number + 1, "Workspace model call rejected");
+        auto request = gateway->requests.last();
+        require(request.messages.size() == 2 && request.messages.first().role == "system" &&
+                request.messages.last().text == searching.text && request.materialIds.isEmpty(),
+                "Search leaked historical content");
+        gateway->stream = {};
+        if (wire.isEmpty()) gateway->respond("Search report");
+        else {
+            QJsonObject fn{{"name", step.tools.first().name}, {"arguments", QString::fromUtf8(
+                QJsonDocument(arguments).toJson(QJsonDocument::Compact))}};
+            QJsonObject call{{"id", wire}, {"type", "function"}, {"function", fn}};
+            gateway->reply.resolve(GatewayReply{"", 4, 2, false, {call}});
+        }
+        wait(task);
+        if (!wire.isEmpty()) step.continuation.append(QJsonObject{{"role", "assistant"}, {"tool_calls", output->toolCalls},
+                                                                  {"content", output->text}});
+    };
+    execute("find-wire", {{"query", "File"}});
+    WorkspaceSearchAction searchAction{searchId, "action", "find-wire", "literal", "File"};
+    auto scope = kernel.services().find<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey}).value();
+    WorkspaceSearchTicket searchTicket;
+    require(scope.withService([&](WorkspaceSearchAuthorizationPort& port) {
+        auto wrong = searchAction;
+        wrong.query = "Changed";
+        require(!port.prepare(wrong).hasValue(), "Forged query approved");
+        searchTicket = port.prepare(searchAction).value();
+        require(!port.checkout(searchAction, searchTicket.id).hasValue(), "Early search checkout");
+    }).hasValue(), "Search ticket issuance failed");
+    agent->update({"action", "approval_requested", "untrusted"});
+    until([&] { return view.turns.last().pendingActionId == "action"; }, "No search approval");
+    decide("action", true, true);
+    WorkspaceMatches hits{{{"nested/file.txt", 1, "File contents", files->digest}}, 0, true};
+    const auto body = workspaceSearchToolBody(hits);
+    WorkspaceSearchReceipt receipt{searchAction, searchTicket.scopeSha256, workspaceSearchArtifactDigest(body)};
+    require(scope.withService([&](WorkspaceSearchAuthorizationPort& port) {
+        const auto accepted = port.checkout(searchAction, searchTicket.id);
+        require(accepted.hasValue() && accepted.value().relativeDirectory == "nested" &&
+                port.complete(receipt, searchTicket.id, hits).hasValue(), "Scope or search result incorrect");
+    }).hasValue(), "Search receipt not accepted");
+    artifacts->key = {{}, searchId, "action", receipt.scopeSha256, receipt.resultSha256};
+    artifacts->key.id = workspaceSearchArtifactId(searchTicket.id, artifacts->key);
+    step.continuation.append(QJsonObject{{"role", "tool"}, {"tool_call_id", "find-wire"}, {"content", QString::fromUtf8(body)}});
+    step.tools = {read->describe()};
+    execute("read-wire", {{"file", "nested/file.txt"}});
+    WorkspaceReadAction readAction{searchId, "read", "read-wire", "read", "nested/file.txt"};
+    const auto reader = kernel.services().find<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey}).value();
+    WorkspaceReadTicket readTicket;
+    require(reader.withService([&](WorkspaceReadAuthorizationPort& port) {
+        auto wrong = readAction;
+        wrong.relativeFile = "nested/other.txt";
+        require(!port.prepare(wrong).hasValue(), "Undiscovered file accepted");
+        readTicket = port.prepare(readAction).value();
+        require(!port.checkout(readAction, readTicket.id).hasValue(), "Search permission covered a subsequent read");
+    }).hasValue(), "Read ticket issue failure");
+    agent->decision.reset();
+    agent->update({"read", "approval_requested", "untrusted"});
+    until([&] { return view.turns.last().pendingActionId == "read"; }, "Missing second approval");
+    decide("read", true, true);
+    QByteArray excerpt;
+    require(reader.withService([&](WorkspaceReadAuthorizationPort& port) {
+        const auto authorized = port.checkout(readAction, readTicket.id);
+        require(authorized.hasValue() && authorized.value().expectedSha256 == files->digest, "Read digest not pinned");
+        const WorkspaceText content{files->data, files->digest};
+        excerpt = *workspaceReadToolBody(authorized.value(), content);
+        WorkspaceReadReceipt verified{readAction, readTicket.selectionSha256, files->digest, workspaceSearchArtifactDigest(excerpt)};
+        require(port.complete(verified, readTicket.id, content).hasValue(), "Invalid read receipt");
+    }).hasValue(), "Read receipt failure");
+    step.continuation.append(QJsonObject{{"role", "tool"}, {"tool_call_id", "read-wire"}, {"content", QString::fromUtf8(excerpt)}});
+    step.tools.clear();
+    execute({}, {});
+    agent->finish({output->text, {}});
+    until([&] { return !view.busy; }, "Search never completed");
+    require(view.turns.last().hasSearchArtifact && view.turns.last().searchMetadata.contains("nested/file.txt") &&
+            !view.turns.last().searchMetadata.contains("File contents"), "Search metadata missing or contains raw bytes");
+    auto record = std::make_shared<WorkspaceSearchArtifact>();
+    auto open = [&] {
+        return lookup().value().invoke([&](SessionPort& port) { return port.openSearchArtifact(sessionId, searchId, record); });
+    };
+    wait(open());
+    require(record->body == artifacts->bytes, "Search artifact mismatch");
+    artifacts->bytes = "replaced";
+    wait(open(), false);
+    require(literalBinding.retire().hasValue() && readBinding.retire().hasValue() &&
+            artifactBinding.retire().hasValue() && presetBinding.retire().hasValue(), "Search retirement failed");
+    until([&] { return !view.searchAvailable; }, "Search still available");
     enhanced.submissionId = "cancel";
     submit(enhanced);
     until([&] { return agent->input.runId == view.turns.last().runId; }, "Agent did not start");

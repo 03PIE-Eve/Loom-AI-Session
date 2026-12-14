@@ -146,6 +146,8 @@ void SessionService::publish()
     if (retiring()) return;
     ++snapshot_.revision;
     snapshot_.agentAvailable = agent_ && harness_;
+    snapshot_.searchAvailable = snapshot_.agentAvailable && files_ && searchService<AgentPresetPort>()
+        && searchService<WorkspaceSearchToolPort>();
     // Observers can detach themselves or open a new view from this callback.
     const auto values = snapshot_;
     const auto listeners = observers_;
@@ -186,6 +188,14 @@ Task SessionService::command(SessionCommand command)
     if (retiring() || switching_) return invalid(tr("会话服务不可用。"));
     if (admission_ && command.action != SessionAction::Search) return invalid(tr("正在准备本轮上下文。"));
     if (command.action == SessionAction::OpenHistory) return openDirectory(command.value, false);
+    for (const auto& run : runs_) {
+        if (!run->agent || !run->agent->search) continue;
+        const bool root = command.action == SessionAction::SetWorkspaceRoot || command.action == SessionAction::RemoveWorkspace;
+        const bool conversation = command.action == SessionAction::Move || command.action == SessionAction::Archive;
+        if ((root && command.sessionId == run->agent->directory.workspaceId) ||
+            (conversation && command.sessionId == run->admission.conversationId))
+            run->stop.requestCancel();
+    }
     if (command.action == SessionAction::SetWorkspaceRoot) return changeRoot(std::move(command));
     pr::Promise<void> done;
     onDisk([this, done, command = std::move(command)](HistoryLane::Storage& db) {
@@ -284,8 +294,18 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
     }
     const auto admission = run->admission;
     const auto references = outcome == HistoryOutcome::Completed ? run->references : QStringList{};
-    onDisk([this, admission, outcome, text = std::move(text), usage, references](HistoryLane::Storage& db) {
-        if (!db->finish(admission.runId, admission.attemptId, outcome, text, references, usage))
+    const auto directory = run->agent ? run->agent->directory : WorkspaceSearchScope{};
+    onDisk([this, admission, outcome, text = std::move(text), usage, references, directory,
+            metadata = run->searchMetadata, artifact = run->artifact](HistoryLane::Storage& db) {
+        QString search;
+        if (outcome == HistoryOutcome::Completed && !metadata.isEmpty()) {
+            const auto conversation = db->conversation(admission.conversationId);
+            if (conversation && !conversation->archived && conversation->workspaceId == directory.workspaceId &&
+                db->workspaceRootMatches(directory.workspaceId, directory.root.path, directory.root.identity))
+                search = metadata;
+        }
+        if (!db->finish(admission.runId, admission.attemptId, outcome, text, references, usage, {}, search,
+                        search.isEmpty() ? std::nullopt : artifact))
             throw std::runtime_error("The active attempt changed before completion");
         return [this, admission, state = catalog_.read(*db)] {
             runs_.remove(admission.runId);

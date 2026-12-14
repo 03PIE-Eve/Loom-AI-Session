@@ -1,4 +1,5 @@
 #include "session_service.hpp"
+#include "workspace_authorization.hpp"
 
 namespace loom_ai {
 namespace pr = plugin_runtime;
@@ -46,6 +47,30 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!model.hasValue()) return pr::failedTask(model.error());
         auto source = context.provide<MaterialSourcePort>({materialSourceKey}, session);
         if (!source.hasValue()) return pr::failedTask(source.error());
+        const auto lookup = [session](const QString& id) { return session->searchScope(id); };
+        auto literal = context.provide<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey},
+                std::make_shared<workspace::Literal>(lookup));
+        if (!literal.hasValue()) return pr::failedTask(literal.error());
+        auto pattern = context.provide<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey},
+                std::make_shared<workspace::Pattern>(lookup));
+        if (!pattern.hasValue()) return pr::failedTask(pattern.error());
+        auto read = context.provide<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey},
+                std::make_shared<workspace::Read>(lookup));
+        if (!read.hasValue()) return pr::failedTask(read.error());
+        const auto presets = bindOptional<AgentPresetPort>(context, agentPresetsKey, session, &SessionService::bindSearch<AgentPresetPort>);
+        if (!presets.hasValue()) return pr::failedTask(presets.error());
+        const auto search = bindOptional<WorkspaceSearchToolPort>(context, workspaceSearchToolKey,
+                    session, &SessionService::bindSearch<WorkspaceSearchToolPort>);
+        if (!search.hasValue()) return pr::failedTask(search.error());
+        const auto query = bindOptional<WorkspaceQueryToolPort>(context, workspaceQueryToolKey,
+                    session, &SessionService::bindSearch<WorkspaceQueryToolPort>);
+        if (!query.hasValue()) return pr::failedTask(query.error());
+        const auto excerpt = bindOptional<WorkspaceReadToolPort>(context, workspaceReadToolKey,
+                    session, &SessionService::bindSearch<WorkspaceReadToolPort>);
+        if (!excerpt.hasValue()) return pr::failedTask(excerpt.error());
+        const auto artifacts = bindOptional<WorkspaceSearchArtifactPort>(context, workspaceSearchArtifactKey,
+                    session, &SessionService::bindSearch<WorkspaceSearchArtifactPort>);
+        if (!artifacts.hasValue()) return pr::failedTask(artifacts.error());
         const auto agent = bindOptional<AgentPort>(context, agentKey, session, &SessionService::agent);
         if (!agent.hasValue()) return pr::failedTask(agent.error());
         const auto harness = bindOptional<HarnessPort>(context, harnessKey, session, &SessionService::harness);
@@ -57,7 +82,10 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         return effect.value().ready();
     }, {pr::ServiceRequirement::of<GatewayPort>({gatewayKey})},
        {pr::ServiceOutput::of<SessionPort>({sessionKey}), pr::ServiceOutput::of<SessionSummaryPort>({sessionSummaryKey}),
-        pr::ServiceOutput::of<ModelPort>({modelKey}), pr::ServiceOutput::of<MaterialSourcePort>({materialSourceKey})});
+        pr::ServiceOutput::of<ModelPort>({modelKey}), pr::ServiceOutput::of<MaterialSourcePort>({materialSourceKey}),
+        pr::ServiceOutput::of<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey}),
+        pr::ServiceOutput::of<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey}),
+        pr::ServiceOutput::of<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey})});
     const auto child = root.inject(publisher);
     return child.hasValue() ? pr::completedTask() : pr::failedTask(child.error());
 }

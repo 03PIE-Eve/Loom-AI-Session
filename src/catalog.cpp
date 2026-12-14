@@ -51,6 +51,13 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         if (index < 0) continue;
         auto& turn = state.turns[index];
         if (event.kind == "reference") turn.references.append(event.text);
+        else if (event.kind == "workspace_search_result") {
+            const auto record = store.workspaceSearchRecord(selection, event.runId);
+            if (record) {
+                turn.searchMetadata = record->metadata;
+                turn.hasSearchArtifact = record->artifact.has_value();
+            }
+        }
         else if (event.kind == "model_usage") {
             const auto usage = QJsonDocument::fromJson(event.text.toUtf8()).object();
             turn.inputTokens = usage.value("inputTokens").toVariant().toLongLong();

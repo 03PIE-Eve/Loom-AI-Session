@@ -4,11 +4,13 @@
 #include "history_location.hpp"
 #include "agent_scope.hpp"
 #include <loom_ai/compaction.hpp>
+#include <loom_ai/agent_presets.hpp>
 #include <loom_ai/material_source.hpp>
 #include <loom_ai/workspace_files.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <QHash>
 #include <QTimer>
+#include <tuple>
 
 namespace loom_ai {
 
@@ -30,6 +32,14 @@ public:
     plugin_runtime::Result<QString> prepare(const QString&, const QString&, const ports::Material&) override;
     plugin_runtime::Result<ports::Material> checkout(const QString&, const QString&, const QString&) override;
     void discard(const QString&, const QString&, const QString&) override;
+    plugin_runtime::Task<void> openSearchArtifact(QString, QString, std::shared_ptr<ports::WorkspaceSearchArtifact>) override;
+    std::shared_ptr<AgentScope> searchScope(const QString&) const;
+    template<class Port> using Binding = std::optional<plugin_runtime::ServiceRef<Port>>;
+    template<class Port> void bindSearch(Binding<Port> value)
+    {
+        std::get<Binding<Port>>(searchServices_) = std::move(value);
+        searchChanged();
+    }
     void strategy(std::optional<plugin_runtime::ServiceRef<ports::CompactionPort>>);
     void files(std::optional<plugin_runtime::ServiceRef<ports::WorkspaceFilesPort>>);
     std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::SummarySnapshot&)>) override;
@@ -49,6 +59,8 @@ private:
         QStringList references;
         std::shared_ptr<AgentScope> agent;
         QString pendingAction, pendingSummary;
+        QString searchMetadata;
+        std::optional<HistoryWorkspaceSearchReference> artifact;
         ModelUsage preparation;
         bool finishing = false;
     };
@@ -73,6 +85,12 @@ private:
     bool activeAgent(const std::shared_ptr<Run>&) const;
     void startAgent(const std::shared_ptr<Run>&, ports::GatewayRequest);
     void update(const std::shared_ptr<Run>&, ports::PublicUpdate);
+    template<class Port> const Binding<Port>& searchService() const { return std::get<Binding<Port>>(searchServices_); }
+    void searchChanged();
+    bool beginSearch(const std::shared_ptr<Run>&, ports::GatewayRequest&);
+    bool searchTools(ports::ModelStep&, ports::GatewayRequest&, AgentScope&) const;
+    void collectSearchResult(const std::shared_ptr<Run>&);
+    std::optional<ports::WorkspaceSearchArtifact> artifact(const ports::WorkspaceSearchArtifactKey&) const;
     void settle(const std::shared_ptr<Run>&, HistoryOutcome, QString, ModelUsage = {});
     void closeWhenIdle();
     bool retiring() const;
@@ -97,6 +115,10 @@ private:
     bool admittingAgent_ = false;
     std::optional<plugin_runtime::ServiceRef<ports::AgentPort>> agent_;
     std::optional<plugin_runtime::ServiceRef<ports::HarnessPort>> harness_;
+    std::tuple<Binding<ports::AgentPresetPort>, Binding<ports::WorkspaceSearchToolPort>,
+               Binding<ports::WorkspaceQueryToolPort>, Binding<ports::WorkspaceReadToolPort>,
+               Binding<ports::WorkspaceSearchArtifactPort>> searchServices_;
+    bool admittingSearch_ = false;
     ports::SessionSnapshot snapshot_;
     QVector<std::weak_ptr<Observer>> observers_;
     QHash<QString, std::shared_ptr<Run>> runs_;

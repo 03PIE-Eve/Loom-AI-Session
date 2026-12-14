@@ -56,6 +56,17 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         if (intent.sessionId.isEmpty())
             submission.workspaceId = intent.workspaceId.isEmpty() && owner.snapshot_.selectedId.isEmpty()
                 ? owner.snapshot_.selectedWorkspaceId : intent.workspaceId;
+        if (intent.search) {
+            submission.presetId = workspaceSearchPreset;
+            const auto& grant = *intent.search;
+            for (const auto& item : owner.snapshot_.workspaces) {
+                if (item.id == grant.workspaceId && item.rootIdentity == grant.rootIdentity) {
+                    run->agent->directory = {item.id, {item.rootPath, item.rootIdentity}, grant.relativeDirectory};
+                    submission.searchScopeSha256 = workspaceSearchScopeDigest(run->agent->directory);
+                    break;
+                }
+            }
+        }
         if (intent.image) {
             const auto& image = *intent.image;
             submission.image = HistoryImage{image.name, image.bytes, image.mime};
@@ -67,6 +78,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     {
         owner.admission_.reset();
         owner.admittingAgent_ = false;
+        owner.admittingSearch_ = false;
         owner.reading_ = false;
         if (owner.preparingSummary_) {
             owner.preparingSummary_ = false;
@@ -133,6 +145,11 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                 if (const auto known = db->priorSubmission(input)) {
                     self->run->admission = *known;
                     return self->accepted(*db);
+                }
+                if (input.presetId == workspaceSearchPreset) {
+                    if (row->workspaceId != self->run->agent->directory.workspaceId)
+                        throw std::runtime_error("The search workspace changed");
+                    return self->commit(*db);
                 }
                 const auto eligible = self->history(*db);
                 if (automatic && eligible && self->context.turns.size() - self->context.covered >= 2)
@@ -212,6 +229,13 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
 
     HistoryLane::Delivered commit(HistoryStore& db)
     {
+        if (submission.presetId == workspaceSearchPreset) {
+            const auto& scope = run->agent->directory;
+            if (!WorkspaceSearchAdmission::validScope(scope) ||
+                (submission.conversationId.isEmpty() && submission.workspaceId != scope.workspaceId) ||
+                !db.workspaceRootMatches(scope.workspaceId, scope.root.path, scope.root.identity))
+                throw std::runtime_error("The selected search directory changed");
+        }
         if (file && !db.workspaceRootMatches(file->workspaceId, root.path, root.identity))
             throw std::runtime_error("The workspace root changed");
         request.messages = summaryMessages(context.turns, context.covered, context.activeText);
@@ -259,6 +283,10 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
         return invalid(tr("请确认当前模型和端点后重试。"));
     if (intent.agent && (!agent_ || !harness_ || intent.image))
         return invalid(tr("增强模式需要 Agent 和 Harness，图片仅支持直接问答。"));
+    if (intent.search && (!intent.agent || !snapshot_.searchAvailable || intent.file || intent.image ||
+        intent.search->workspaceId.isEmpty() || intent.search->rootIdentity.isEmpty() ||
+        (!intent.sessionId.isEmpty() && intent.sessionId != snapshot_.selectedId)))
+        return invalid(tr("请在当前工作区选择检索目录，检索模式不接受附件。"));
     if (intent.agent && intent.file && materialTools().isEmpty())
         return invalid(tr("请启用 Materials 后再交给智能体读取。"));
     if (intent.image && (!route.imageInputEnabled || intent.file || intent.image->approvedEndpoint != route.endpoint ||
@@ -270,6 +298,7 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
         return invalid(tr("请通过 Files 重新选择并批准文件。"));
     admission_ = std::make_shared<pr::CancellationSource>();
     admittingAgent_ = intent.agent;
+    admittingSearch_ = intent.search.has_value();
     auto job = std::make_shared<Admission>(*this, intent);
     if (intent.file) job->read();
     else job->load();
