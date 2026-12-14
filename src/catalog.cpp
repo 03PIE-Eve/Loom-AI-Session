@@ -1,5 +1,6 @@
 #include "session_service.hpp"
 #include "history_scope.hpp"
+#include "workspace_review_metadata.hpp"
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
@@ -89,11 +90,23 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
     }
     if (!state.busy && !state.archived)
         state.retryRecords = retryRecordsFor(state.details.historyId, selection, state.selectedWorkspaceId, turns);
+    QHash<QString, int> reviewPositions;
     for (const auto& event : store.eventsAfter(selection, 0)) {
         const int index = positions.value(event.runId, -1);
         if (index < 0) continue;
         auto& turn = state.turns[index];
         if (event.kind == "reference") turn.references.append(event.text);
+        else if (event.kind == "workspace_review_requested" && event.updateId.isEmpty() && !turn.running &&
+                 !reviewPositions.contains(event.runId)) {
+            // An interrupted process can leave just the owner request.
+            reviewPositions.insert(event.runId, state.fileReviews.size());
+            state.fileReviews.append({state.details.historyId, selection, event.runId,
+                                      QStringLiteral(R"({"files":[],"state":"unavailable"})")});
+        } else if (event.kind == "workspace_review" && event.updateId.isEmpty() && reviewPositions.contains(event.runId) &&
+                   turns.at(index).status == "completed") {
+            const auto value = compactWorkspaceReviewMetadata(event.text);
+            if (!value.isEmpty()) state.fileReviews[reviewPositions.value(event.runId)].metadata = value;
+        }
         else if (event.kind == "workspace_search_result") {
             const auto record = store.workspaceSearchRecord(selection, event.runId);
             if (record) {

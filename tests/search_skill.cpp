@@ -162,6 +162,12 @@ void verify()
         require(!port.complete(tooMany, ticket.id, overflow).hasValue(), "Too many hits accepted");
         require(port.complete(receipt, ticket.id, hits).hasValue(), "Search receipt rejected");
     }).hasValue(), "Could not complete authorized search");
+    auto retention = kernel.services().find<WorkspaceSearchRetentionPort>({workspaceSearchRetentionKey}).value();
+    WorkspaceSearchArtifactKey skillKey{{}, run, action.actionId, ticket.scopeSha256, receipt.resultSha256};
+    skillKey.id = workspaceSearchArtifactId(ticket.id, skillKey);
+    require(retention.withService([&](auto& port) {
+        require(!port.allowExtendedMatches(skillKey), "Skill authorized a local extended hit list");
+    }).hasValue(), "Skill retention policy not available");
     step.tools.clear();
     step.continuation = {QJsonObject{{"role", "assistant"}, {"tool_calls", output->toolCalls}, {"content", output->text}},
                          QJsonObject{{"role", "tool"}, {"tool_call_id", "wire"}, {"content", QString::fromUtf8(body)}}};

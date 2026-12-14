@@ -187,7 +187,8 @@ void SessionService::update(const std::shared_ptr<Run>& run, PublicUpdate event)
         run->stop.requestCancel();
         return;
     }
-    if (event.id.isEmpty() || event.id.startsWith("session.decision/") || event.kind.startsWith("decision_")) return;
+    if (event.id.isEmpty() || event.id.startsWith("session.decision/") || event.kind.startsWith("decision_") ||
+        event.kind.startsWith("workspace_review")) return;
     const auto& scope = *run->agent;
     if (event.kind == "delegation_started" || event.kind == "delegation_completed") {
         const auto expected = event.kind == "delegation_started" ? "delegation.started" : "delegation.completed";

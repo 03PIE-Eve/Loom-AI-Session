@@ -232,6 +232,21 @@ std::optional<WorkspaceQuerySearchResult> WorkspaceSearchAdmission::queryResult(
 std::optional<WorkspaceSearchArtifactKey> WorkspaceSearchAdmission::artifactKey() const
 {
     if (!current() || stage_ != Stage::Replied) return {};
+    return verifiedArtifactKey();
+}
+
+bool WorkspaceSearchAdmission::allowExtendedMatches(const WorkspaceSearchArtifactKey& key, const QString& generation) const
+{
+    if (stage_ != Stage::Receipted || action_.tool != workspaceSearchToolName || ticket_.isEmpty() ||
+        generation.isEmpty() || generation != action_.generation || !std::holds_alternative<WorkspaceMatches>(matches_) ||
+        !current()) return false;
+    const auto expected = verifiedArtifactKey();
+    return expected && key.id == expected->id && key.runId == expected->runId && key.actionId == expected->actionId &&
+           key.scopeSha256 == expected->scopeSha256 && key.projectionSha256 == expected->projectionSha256;
+}
+
+std::optional<WorkspaceSearchArtifactKey> WorkspaceSearchAdmission::verifiedArtifactKey() const
+{
     const auto* literal = std::get_if<WorkspaceMatches>(&matches_);
     const auto* query = std::get_if<WorkspaceQueryResult>(&matches_);
     if ((!literal || !literal->truncated) && (!query || !query->truncated)) return {};

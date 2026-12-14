@@ -43,7 +43,14 @@ Task expired()
 Task SessionService::submitWithDirectories(SubmitIntent input, QVector<DirectoryReference> references,
                                            pr::CancellationToken revoked)
 {
-    if (retiring() || switching_ || !files_ || revoked.isCancellationRequested() || references.isEmpty() ||
+    return submitReferenced(std::move(input), std::move(references), revoked, {});
+}
+
+Task SessionService::submitReferenced(SubmitIntent input, QVector<DirectoryReference> references,
+                                     pr::CancellationToken revoked, std::optional<WorkspaceReviewGrant> review)
+{
+    if (retiring() || switching_ || revoked.isCancellationRequested() ||
+        (references.isEmpty() ? !review : !files_) ||
         input.search || isWorkspaceSearchSkillPreset(input.presetId) || input.presetId == "plan-review" ||
         input.presetId == "user-question" || input.presetId == teamTextPreset || input.presetId == "material-workflow" ||
         archived_ || snapshot_.busy || snapshot_.selectedId != input.sessionId ||
@@ -53,6 +60,15 @@ Task SessionService::submitWithDirectories(SubmitIntent input, QVector<Directory
     for (const auto& workspace : std::as_const(snapshot_.workspaces))
         if (workspace.id == grant.workspace) grant.root = {workspace.rootPath, workspace.rootIdentity};
     if (grant.root.path.isEmpty() || grant.root.identity.isEmpty()) return expired();
+    if (review) {
+        if (review->workspaceId != grant.workspace || review->rootIdentity != grant.root.identity ||
+            review->generation.isEmpty() || review->generation != reviewGeneration() || !input.presetId.isEmpty())
+            return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, "差异审阅已失效，请重新选择。"));
+        grant.review = std::make_shared<FileReview>();
+        grant.review->workspace = grant.workspace;
+        grant.review->root = grant.root;
+        grant.review->binding = fileReviewBinding_.token();
+    }
     QSet<QString> seen;
     for (const auto& reference : std::as_const(references)) {
         if (reference.workspaceId != grant.workspace || reference.rootIdentity != grant.root.identity ||

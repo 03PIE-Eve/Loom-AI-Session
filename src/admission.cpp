@@ -144,8 +144,8 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         const auto& view = owner.snapshot_;
         return !owner.retiring() && !scope.revoked.isCancellationRequested() && !context.cancel.isCancellationRequested() &&
                !owner.switching_ && !owner.archived_ && view.selectedId == submission.conversationId &&
-               view.selectedWorkspaceId == scope.workspace && owner.files_ &&
-               owner.files_->withService([](WorkspaceFilesPort&) {}).hasValue() &&
+               view.selectedWorkspaceId == scope.workspace &&
+               (scope.paths.isEmpty() || (owner.files_ && owner.files_->withService([](WorkspaceFilesPort&) {}).hasValue())) &&
                std::any_of(view.workspaces.cbegin(), view.workspaces.cend(), [&](const auto& workspace) {
                    return workspace.id == scope.workspace && workspace.rootPath == scope.root.path &&
                           workspace.rootIdentity == scope.root.identity;
@@ -163,6 +163,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             : row && !row->archived && row->workspaceId == scope.workspace;
         if (!matches || owner.catalog_.selection != id || context.cancel.isCancellationRequested() ||
             scope.revoked.isCancellationRequested() ||
+            (scope.review && scope.review->binding.isCancellationRequested()) ||
             !db.workspaceRootMatches(scope.workspace, scope.root.path, scope.root.identity))
             throw std::runtime_error("目录引用已失效，请重新确认工作区。");
     }
@@ -463,6 +464,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         const auto cancelled = [this] {
             return context.cancel.isCancellationRequested() || owner.lifetime_.isCancellationRequested() ||
                    (directories && directories->revoked.isCancellationRequested()) ||
+                   (run->fileReview && run->fileReview->binding.isCancellationRequested()) ||
                    run->reviewLifetime.isCancellationRequested() || retryBinding.isCancellationRequested();
         };
         if (retry) {
@@ -524,7 +526,10 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             if (self->retry && (self->context.cancel.isCancellationRequested() ||
                 self->retryBinding.isCancellationRequested() || !service.retryServicesCurrent(*self->retry)))
                 active->stop.requestCancel();
-            if (!active->admission.replayed) service.dispatch(active, std::move(self->request));
+            if (!active->admission.replayed) {
+                if (active->fileReview) service.beginReview(active, std::move(self->request));
+                else service.dispatch(active, std::move(self->request));
+            }
         };
     }
 };
@@ -586,7 +591,7 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
             return offer.token == retry->offer.token;
         }))) return invalid(tr("原任务或提供服务的插件已变化，请重新确认。"));
     admission_ = std::make_shared<pr::CancellationSource>();
-    admittingAutomatic_ = !retry && !intent.agent && autoRoute_ && automaticAvailable() &&
+    admittingAutomatic_ = !retry && !(directories && directories->review) && !intent.agent && autoRoute_ && automaticAvailable() &&
         (measured_ || (!intent.currentOnly && !intent.sessionId.isEmpty() && !intent.file && !intent.document && !intent.image));
     admittingAgent_ = intent.agent;
     admittingSearch_ = intent.search.has_value();
@@ -604,6 +609,8 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
     if (job->readSource) job->run->retainPermission = readLifetime_.token();
     if (directories) {
         directoryLifetime_ = directories->revoked;
+        job->run->fileReview = directories->review;
+        job->submission.reviewFiles = bool(directories->review);
         job->directories = std::move(directories);
         job->verifyDirectory(0);
     } else if (intent.file) job->read();

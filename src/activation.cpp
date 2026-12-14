@@ -47,6 +47,11 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!directories.hasValue()) return pr::failedTask(directories.error());
         auto previewsOfMaterials = context.provide<MaterialPreviewSessionPort>({materialPreviewSessionKey}, session);
         if (!previewsOfMaterials.hasValue()) return pr::failedTask(previewsOfMaterials.error());
+        const auto reviewSession = context.provide<WorkspaceReviewSessionPort>({workspaceReviewSessionKey}, session);
+        if (!reviewSession.hasValue()) return pr::failedTask(reviewSession.error());
+        const auto fileReviews = bindOptional<WorkspaceReviewPort>(context, workspaceReviewKey, session,
+                                                                   &SessionService::bindWorkspaceReviews);
+        if (!fileReviews.hasValue()) return pr::failedTask(fileReviews.error());
         auto skillUi = context.provide<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}, session);
         if (!skillUi.hasValue()) return pr::failedTask(skillUi.error());
         auto skillModel = context.provide<WorkspaceSearchSkillModelPort>({workspaceSearchSkillModelKey}, session);
@@ -121,6 +126,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         auto literal = context.provide<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey},
                 std::make_shared<workspace::Literal>(lookup));
         if (!literal.hasValue()) return pr::failedTask(literal.error());
+        const auto retention = context.provide<WorkspaceSearchRetentionPort>({workspaceSearchRetentionKey}, session);
+        if (!retention.hasValue()) return pr::failedTask(retention.error());
         auto pattern = context.provide<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey},
                 std::make_shared<workspace::Pattern>(lookup));
         if (!pattern.hasValue()) return pr::failedTask(pattern.error());
@@ -173,6 +180,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<AutoCompactionSessionPort>({autoCompactionSessionKey}),
         pr::ServiceOutput::of<DirectoryReferenceSessionPort>({directoryReferenceSessionKey}),
         pr::ServiceOutput::of<MaterialPreviewSessionPort>({materialPreviewSessionKey}),
+        pr::ServiceOutput::of<WorkspaceReviewSessionPort>({workspaceReviewSessionKey}),
         pr::ServiceOutput::of<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}),
         pr::ServiceOutput::of<WorkspaceSearchSkillModelPort>({workspaceSearchSkillModelKey}),
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
@@ -185,6 +193,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<GoalControlModelPort>({goalControlModelKey}),
         pr::ServiceOutput::of<GoalWorkspaceSearchModelPort>({goalWorkspaceSearchModelKey}),
         pr::ServiceOutput::of<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey}),
+        pr::ServiceOutput::of<WorkspaceSearchRetentionPort>({workspaceSearchRetentionKey}),
         pr::ServiceOutput::of<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceReadArtifactAuthorizationPort>({workspaceReadArtifactAuthorizationKey}),
         pr::ServiceOutput::of<ReadArtifactSessionPort>({readArtifactSessionKey}),

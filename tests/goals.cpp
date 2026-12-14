@@ -200,13 +200,20 @@ void verify()
     until([&] { return view.turns.last().pendingActionId == "local"; }, "No goal approval");
     wait(session.invoke([&](SessionPort& p) { return p.answer(goals->id.runId, "local", true); }));
     require(search->approved, "No approval");
-    WorkspaceMatches hits{{{"nested/file.txt", 1, "File contents", files->digest}}, 0, false};
+    WorkspaceMatches hits{{{"nested/file.txt", 1, "File contents", files->digest}}, 0, true};
     const auto body = workspaceSearchToolBody(hits);
     require(scope.withService([&](WorkspaceSearchAuthorizationPort& p) {
         require(p.checkout(search->action, ticket.id).hasValue(), "Checkout rejected");
         const WorkspaceSearchReceipt proof{search->action, ticket.scopeSha256, workspaceSearchArtifactDigest(body)};
         require(p.complete(proof, ticket.id, hits).hasValue(), "Invalid search receipt");
     }).hasValue(), "No search scope");
+    auto retention = kernel.services().find<WorkspaceSearchRetentionPort>({workspaceSearchRetentionKey}).value();
+    WorkspaceSearchArtifactKey key{{}, search->action.runId, search->action.actionId, ticket.scopeSha256,
+                                   workspaceSearchArtifactDigest(body)};
+    key.id = workspaceSearchArtifactId(ticket.id, key);
+    require(retention.withService([&](auto& port) {
+        require(!port.allowExtendedMatches(key), "Goal authorized a local extended hit list");
+    }).hasValue(), "Goal retention policy not available");
     search->result->text = QString::fromUtf8(body);
     search->done.resolve();
     wait(find);

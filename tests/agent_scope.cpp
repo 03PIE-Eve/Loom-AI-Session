@@ -88,6 +88,26 @@ void verify()
     require(!accept(R"({"query":"other","query":"needle"})") && !accept(R"({"query":"text\u2028line"})") &&
             !accept(R"({"query":"\ud800"})") && accept(R"({"query":"text: \"needle\", ok"})"),
             "Literal query parsing did not enforce unambiguous one-line text");
+    for (bool truncated : {false, true}) {
+        bool live = true;
+        WorkspaceSearchAdmission checked({"workspace", {QDir::tempPath(), "root"}, {}}, [&] { return live; });
+        require(checked.beginModelCall({{workspaceSearchToolName, "literal", {{"name", workspaceSearchToolName}}}}, false),
+                "Model call rejected");
+        auto wire = call;
+        wire.insert("function", QJsonObject{{"name", workspaceSearchToolName}, {"arguments", R"({"query":"needle"})"}});
+        const WorkspaceSearchAction action{"run", "search", "wire", "literal", "needle"};
+        const auto ticket = checked.prepare(action, {wire}).value();
+        require(checked.approve("search", true) && checked.checkout(action, ticket.id).hasValue(), "No search grant");
+        const WorkspaceMatches found{{{"one.txt", 1, "needle", digest}}, 0, truncated};
+        WorkspaceSearchReceipt receipt{action, ticket.scopeSha256, workspaceSearchArtifactDigest(workspaceSearchToolBody(found))};
+        WorkspaceSearchArtifactKey key{{}, action.runId, action.actionId, ticket.scopeSha256, receipt.resultSha256};
+        key.id = workspaceSearchArtifactId(ticket.id, key);
+        require(checked.complete(receipt, ticket.id, found).hasValue(), "Receipt not accepted");
+        require(checked.allowExtendedMatches(key, "literal") == truncated && !checked.artifactKey(),
+                "Confused retention and committed artifact or ignored truncation");
+        live = false;
+        require(!checked.allowExtendedMatches(key, "literal"), "Revoked scope permitted retention");
+    }
 }
 }
 
