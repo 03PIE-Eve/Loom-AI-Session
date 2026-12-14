@@ -43,6 +43,10 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!effect.hasValue()) return pr::failedTask(effect.error());
         auto provided = context.provide<SessionPort>({sessionKey}, session);
         if (!provided.hasValue()) return pr::failedTask(provided.error());
+        auto directories = context.provide<DirectoryReferenceSessionPort>({directoryReferenceSessionKey}, session);
+        if (!directories.hasValue()) return pr::failedTask(directories.error());
+        auto previewsOfMaterials = context.provide<MaterialPreviewSessionPort>({materialPreviewSessionKey}, session);
+        if (!previewsOfMaterials.hasValue()) return pr::failedTask(previewsOfMaterials.error());
         auto skillUi = context.provide<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}, session);
         if (!skillUi.hasValue()) return pr::failedTask(skillUi.error());
         auto skillModel = context.provide<WorkspaceSearchSkillModelPort>({workspaceSearchSkillModelKey}, session);
@@ -167,6 +171,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<HistorySearchSessionPort>({historySearchSessionKey}),
         pr::ServiceOutput::of<RetrySessionPort>({retrySessionKey}),
         pr::ServiceOutput::of<AutoCompactionSessionPort>({autoCompactionSessionKey}),
+        pr::ServiceOutput::of<DirectoryReferenceSessionPort>({directoryReferenceSessionKey}),
+        pr::ServiceOutput::of<MaterialPreviewSessionPort>({materialPreviewSessionKey}),
         pr::ServiceOutput::of<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}),
         pr::ServiceOutput::of<WorkspaceSearchSkillModelPort>({workspaceSearchSkillModelKey}),
         pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),

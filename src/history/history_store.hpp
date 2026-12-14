@@ -2,6 +2,7 @@
 #include "../context_scope.hpp"
 #include "../model_usage.hpp"
 #include <loom_ai/goal_workspace_search.hpp>
+#include <loom_ai/material_preview_session.hpp>
 #include <loom_ai/plan_review.hpp>
 #include <loom_ai/scheduled_workflow.hpp>
 #include <loom_ai/scheduled_workflow_calendar.hpp>
@@ -433,6 +434,8 @@ public:
     HistoryAdmission submit(const HistorySubmission& submission, const std::optional<HistorySummaryUpdate>& = {},
                             const std::function<bool()>& cancelled = {});
     HistoryAdmission retry(const QString& taskId, const QString& requestKey, const QByteArray& approvedImageSha256 = {});
+    std::optional<QByteArray> materialForPreview(const ports::MaterialReference&, bool archived,
+                                                 const QString& workspace) const;
     std::optional<HistoryImage> imageForPreview(const QString& conversationId, const QString& runId,
                                                 bool archived, const std::optional<QString>& workspace) const;
     std::optional<HistoryImage> imageForRetry(const QString& conversationId, const QString& taskId,

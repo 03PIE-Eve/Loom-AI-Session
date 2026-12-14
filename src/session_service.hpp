@@ -7,6 +7,8 @@
 #include "retries.hpp"
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/auto_compaction.hpp>
+#include <loom_ai/directory_reference_session.hpp>
+#include <loom_ai/material_preview_session.hpp>
 #include <loom_ai/agent_presets.hpp>
 #include <loom_ai/agent_context.hpp>
 #include <loom_ai/material_source.hpp>
@@ -40,7 +42,8 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::AgentContextPort, public ports::ReadArtifactSessionPort,
                              public ports::WorkspaceReadArtifactAuthorizationPort, public ports::PlanReviewSessionPort,
                              public ports::HistorySearchSessionPort, public ports::RetrySessionPort,
-                             public ports::AutoCompactionSessionPort,
+                             public ports::AutoCompactionSessionPort, public ports::DirectoryReferenceSessionPort,
+                             public ports::MaterialPreviewSessionPort,
                              public ports::WorkspaceSearchSkillSessionPort, public ports::WorkspaceSearchSkillModelPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
@@ -50,6 +53,10 @@ public:
     ports::Task setAutoTitle(bool) override;
     ports::AutoCompactionState autoCompaction(ports::ModelRoute) const override;
     ports::Task setAutoCompaction(QString, ports::ModelRoute, bool) override;
+    ports::Task submitWithDirectories(ports::SubmitIntent, QVector<ports::DirectoryReference>,
+                                      plugin_runtime::CancellationToken) override;
+    QVector<ports::MaterialReference> materials(QString) const override;
+    ports::Task preview(ports::MaterialReference, std::shared_ptr<QByteArray>) override;
     QString generation() const override;
     ports::Task submitSkill(ports::SubmitIntent, QString) override;
     ports::Task activate(ports::WorkspaceSearchSkillActivation, plugin_runtime::CancellationToken) override;
@@ -162,6 +169,7 @@ private:
     struct ViewState : ports::SessionSnapshot {
         QString active;
         QVector<RetryRecord> retryRecords;
+        QVector<ports::MaterialReference> materialReferences;
         QStringList readArtifacts;
         bool archived = false;
         ports::SessionDetailsSnapshot details;
@@ -224,8 +232,17 @@ private:
         ports::ModelRoute route;
     };
     ports::Task answerChecked(QString, QString, bool allow, bool retainOriginal);
+    struct DirectoryGrant {
+        QString workspace;
+        ports::WorkspaceRoot root;
+        QStringList paths;
+        plugin_runtime::CancellationToken revoked;
+    };
+    bool currentMaterial(const ports::MaterialReference&) const;
+    void cancelMaterialPreviews();
     ports::Task submitChecked(ports::SubmitIntent, std::optional<HistoryWorkspaceReadReference> source,
-                              std::optional<RetryRecord> retry = {}, std::optional<ports::ToolDescription> skill = {});
+                              std::optional<RetryRecord> retry = {}, std::optional<ports::ToolDescription> skill = {},
+                              std::optional<DirectoryGrant> directories = {});
     void refreshRetries(bool agentChanged = false);
     bool retryServicesCurrent(const RetryRecord&) const;
     void revokeReadGrant();
@@ -326,6 +343,9 @@ private:
     plugin_runtime::CancellationSource searchLifetime_;
     std::optional<SearchPage> searchPage_;
     QVector<RetryRecord> retryRecords_;
+    QVector<ports::MaterialReference> materialReferences_;
+    plugin_runtime::CancellationSource previewLifetime_;
+    plugin_runtime::CancellationToken directoryLifetime_;
     QVector<ports::RetryOffer> retryOffers_;
     std::optional<QVector<ports::ToolDescription>> retryTools_;
     plugin_runtime::CancellationSource retryAgentLifetime_;

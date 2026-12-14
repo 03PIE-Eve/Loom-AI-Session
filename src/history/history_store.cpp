@@ -2399,6 +2399,33 @@ HistoryAdmission HistoryStore::retry(const QString& taskId, const QString& reque
     return admitted;
 }
 
+std::optional<QByteArray> HistoryStore::materialForPreview(const ports::MaterialReference& ref, bool archived,
+                                                           const QString& workspace) const
+{
+    if (ref.historyId != reminderScope() || ref.runId.isEmpty() || ref.materialId.isEmpty() ||
+        !hexDigest(ref.sha256)) return {};
+    Statement snapshot(database_->handle, R"sql(SELECT m.content
+        FROM runs r JOIN tasks t ON t.id=r.task AND t.conversation=r.conversation
+        JOIN conversations c ON c.id=r.conversation JOIN materials m ON m.task=t.id
+        WHERE r.id=?1 AND r.conversation=?2 AND c.archived=?3 AND ifnull(c.workspace,'')=?4
+        AND m.id=?5 AND m.name=?6 AND m.sha256=?7 AND m.allow_send=1 AND m.approved_endpoint=t.endpoint
+        AND typeof(m.content)='blob' AND length(m.content)<=4194304
+        AND EXISTS(SELECT 1 FROM events WHERE run=r.id AND kind='reference' AND text=m.id)=?8)sql");
+    snapshot.bind(1, ref.runId);
+    snapshot.bind(2, ref.sessionId);
+    snapshot.bind(3, qint64(archived));
+    snapshot.bind(4, workspace);
+    snapshot.bind(5, ref.materialId);
+    snapshot.bind(6, ref.name);
+    snapshot.bind(7, ref.sha256);
+    snapshot.bind(8, qint64(ref.cited));
+    if (!snapshot.next()) return {};
+    const auto content = snapshot.bytes(0);
+    if (digest(content) != ref.sha256 || content.contains('\0') ||
+        QString::fromUtf8(content).toUtf8() != content) return {};
+    return content;
+}
+
 std::optional<HistoryImage> HistoryStore::imageForPreview(const QString& conversationId, const QString& runId,
                                                           bool archived, const std::optional<QString>& workspace) const
 {

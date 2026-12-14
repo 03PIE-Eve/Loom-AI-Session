@@ -38,6 +38,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     HistorySubmission submission;
     GatewayRequest request;
     std::optional<SessionFile> file;
+    std::optional<DirectoryGrant> directories;
     std::optional<RetryRecord> retry;
     pr::CancellationToken retryBinding;
     std::optional<HistoryWorkspaceReadReference> readSource;
@@ -118,6 +119,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         owner.admittingSearch_ = false;
         owner.admittingExcerpt_ = false;
         owner.reading_ = false;
+        owner.directoryLifetime_ = {};
         if (owner.preparingSummary_) {
             owner.preparingSummary_ = false;
             owner.summaries_.busy = false;
@@ -133,6 +135,56 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         done.reject(pr::makeError(cancelled ? pr::ErrorCode::OperationCancelled : pr::ErrorCode::InvalidArgument,
                                   reason.toStdString()));
         owner.closeWhenIdle();
+    }
+
+    bool directoriesCurrent() const
+    {
+        if (!directories) return true;
+        const auto& scope = *directories;
+        const auto& view = owner.snapshot_;
+        return !owner.retiring() && !scope.revoked.isCancellationRequested() && !context.cancel.isCancellationRequested() &&
+               !owner.switching_ && !owner.archived_ && view.selectedId == submission.conversationId &&
+               view.selectedWorkspaceId == scope.workspace && owner.files_ &&
+               owner.files_->withService([](WorkspaceFilesPort&) {}).hasValue() &&
+               std::any_of(view.workspaces.cbegin(), view.workspaces.cend(), [&](const auto& workspace) {
+                   return workspace.id == scope.workspace && workspace.rootPath == scope.root.path &&
+                          workspace.rootIdentity == scope.root.identity;
+               });
+    }
+
+    void checkDirectoryOwner(HistoryStore& db) const
+    {
+        if (!directories) return;
+        const auto& scope = *directories;
+        const auto& id = submission.conversationId;
+        const auto row = id.isEmpty() ? std::optional<HistoryConversation>{} : db.conversation(id);
+        const bool matches = id.isEmpty()
+            ? submission.workspaceId == scope.workspace && owner.catalog_.pendingWorkspace == scope.workspace
+            : row && !row->archived && row->workspaceId == scope.workspace;
+        if (!matches || owner.catalog_.selection != id || context.cancel.isCancellationRequested() ||
+            scope.revoked.isCancellationRequested() ||
+            !db.workspaceRootMatches(scope.workspace, scope.root.path, scope.root.identity))
+            throw std::runtime_error("目录引用已失效，请重新确认工作区。");
+    }
+
+    void verifyDirectory(int index)
+    {
+        if (!directoriesCurrent()) return fail(tr("目录引用已失效，请重新选择目录。"));
+        if (index == directories->paths.size()) {
+            if (!owner.authorized(request.route)) return fail(tr("请重新确认当前模型和端点。"));
+            return file ? read() : load();
+        }
+        owner.reading_ = true;
+        auto task = owner.files_->invoke([folder = directories->paths.at(index), root = directories->root,
+                                          token = context.cancel](WorkspaceFilesPort& files) {
+            return files.list(root, folder, token, std::make_shared<WorkspaceListing>());
+        });
+        task.thenOn(owner.scheduler_, [self = shared_from_this(), index](const pr::Result<void>& status) {
+            // Never copy a provider error containing the private root or any
+            // discovered names into the prompt or the public transcript.
+            if (!status.hasValue()) return self->fail(tr("目录引用已失效。草稿已保留，请重新选择目录。"));
+            self->verifyDirectory(index + 1);
+        });
     }
 
     void read()
@@ -170,12 +222,14 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
 
     void load()
     {
+        if (!directoriesCurrent()) return fail(tr("目录引用已失效，请重新选择目录。"));
         if (owner.retiring() || context.cancel.isCancellationRequested() || !owner.authorized(request.route))
             return fail(tr("本次发送已失效。"));
         const bool automatic = owner.admittingAutomatic_;
         owner.onDisk([self = shared_from_this(), automatic](HistoryLane::Storage& db) -> HistoryLane::Delivered {
             if (!db) throw std::runtime_error("History is not open");
             auto& input = self->submission;
+            self->checkDirectoryOwner(*db);
             if (self->retry) {
                 if (self->owner.catalog_.selection != input.conversationId)
                     throw std::runtime_error("请在原会话中重试。");
@@ -268,7 +322,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
 
     bool automaticCurrent() const
     {
-        if (owner.retiring() || !owner.admittingAutomatic_ || !owner.autoRoute_) return false;
+        if (owner.retiring() || !owner.admittingAutomatic_ || !owner.autoRoute_ || !directoriesCurrent()) return false;
         // Reading the live route can revoke this admission, even when the
         // requested model and endpoint have returned to their initial values.
         return owner.authorized(request.route) && owner.automaticAvailable() &&
@@ -386,6 +440,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
 
     HistoryLane::Delivered commit(HistoryStore& db)
     {
+        checkDirectoryOwner(db);
         if (submission.presetId == workspaceSearchPreset || submission.workspaceSearchSkill) {
             const auto& scope = run->agent->directory;
             if (!WorkspaceSearchAdmission::validScope(scope) ||
@@ -407,6 +462,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         request.messages.append({"user", submission.prompt});
         const auto cancelled = [this] {
             return context.cancel.isCancellationRequested() || owner.lifetime_.isCancellationRequested() ||
+                   (directories && directories->revoked.isCancellationRequested()) ||
                    run->reviewLifetime.isCancellationRequested() || retryBinding.isCancellationRequested();
         };
         if (retry) {
@@ -454,6 +510,9 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         return [self = shared_from_this(), state = owner.catalog_.read(db)]() mutable {
             auto& service = self->owner;
             auto& active = self->run;
+            // Publishing the new conversation may retire the originating draft.
+            // Once accepted, the run belongs to Session and survives this UI change.
+            if (!self->directoriesCurrent()) active->stop.requestCancel();
             self->release();
             if (!active->admission.replayed) service.runs_.insert(active->admission.runId, active);
             service.replace(std::move(state));
@@ -476,7 +535,8 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
 }
 
 pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<HistoryWorkspaceReadReference> source,
-                                            std::optional<RetryRecord> retry, std::optional<ToolDescription> skill)
+                                            std::optional<RetryRecord> retry, std::optional<ToolDescription> skill,
+                                            std::optional<DirectoryGrant> directories)
 {
     if (retiring() || switching_ || admission_ || rootChange_ || summaries_.busy) return invalid(tr("会话服务正忙。"));
     if (intent.text.trimmed().isEmpty() || intent.submissionId.isEmpty()) return invalid(tr("消息和提交标识不能为空。"));
@@ -542,7 +602,11 @@ pr::Task<void> SessionService::submitChecked(SubmitIntent intent, std::optional<
     job->retry = std::move(retry);
     job->readSource = std::move(source);
     if (job->readSource) job->run->retainPermission = readLifetime_.token();
-    if (intent.file) job->read();
+    if (directories) {
+        directoryLifetime_ = directories->revoked;
+        job->directories = std::move(directories);
+        job->verifyDirectory(0);
+    } else if (intent.file) job->read();
     else job->load();
     return job->done.task();
 }
