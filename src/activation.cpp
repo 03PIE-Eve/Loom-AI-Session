@@ -47,6 +47,16 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!model.hasValue()) return pr::failedTask(model.error());
         auto source = context.provide<MaterialSourcePort>({materialSourceKey}, session);
         if (!source.hasValue()) return pr::failedTask(source.error());
+        auto planning = context.provide<PlanningPort>({planningKey}, session);
+        if (!planning.hasValue()) return pr::failedTask(planning.error());
+        auto skill = context.provide<SkillModelPort>({skillModelKey}, session);
+        if (!skill.hasValue()) return pr::failedTask(skill.error());
+        auto routing = context.provide<SkillRoutingPort>({skillRoutingKey}, session);
+        if (!routing.hasValue()) return pr::failedTask(routing.error());
+        auto questions = context.provide<UserQuestionModelPort>({userQuestionModelKey}, session);
+        if (!questions.hasValue()) return pr::failedTask(questions.error());
+        const auto question = bindOptional<UserQuestionPort>(context, userQuestionKey, session, &SessionService::questions);
+        if (!question.hasValue()) return pr::failedTask(question.error());
         const auto lookup = [session](const QString& id) { return session->searchScope(id); };
         auto literal = context.provide<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey},
                 std::make_shared<workspace::Literal>(lookup));
@@ -83,6 +93,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
     }, {pr::ServiceRequirement::of<GatewayPort>({gatewayKey})},
        {pr::ServiceOutput::of<SessionPort>({sessionKey}), pr::ServiceOutput::of<SessionSummaryPort>({sessionSummaryKey}),
         pr::ServiceOutput::of<ModelPort>({modelKey}), pr::ServiceOutput::of<MaterialSourcePort>({materialSourceKey}),
+        pr::ServiceOutput::of<PlanningPort>({planningKey}), pr::ServiceOutput::of<SkillModelPort>({skillModelKey}),
+        pr::ServiceOutput::of<SkillRoutingPort>({skillRoutingKey}), pr::ServiceOutput::of<UserQuestionModelPort>({userQuestionModelKey}),
         pr::ServiceOutput::of<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey})});

@@ -3,6 +3,7 @@
 #include "workspace_search_admission.hpp"
 #include <loom_ai/gateway.hpp>
 #include <loom_ai/ports.hpp>
+#include <loom_ai/skill_routing.hpp>
 #include <QHash>
 #include <QSet>
 #include <optional>
@@ -16,6 +17,11 @@ struct AgentScope {
     QVector<ports::Material> materials;
     QVector<ports::ToolDescription> tools;
     ModelUsage usage;
+    QString preset, selectedSkill;
+    QVector<ports::SkillRouteChoice> choices;
+    std::optional<QString> featureFinal;
+    bool choiceMade = false, textConsumed = false;
+    bool meter(qint64 inputTokens, qint64 outputTokens);
     std::shared_ptr<WorkspaceSearchAdmission> search;
     ports::WorkspaceSearchScope directory;
     bool calling = false;

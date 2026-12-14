@@ -19,7 +19,8 @@ add_library(loom_ai_session_storage STATIC src/history_lane.cpp src/history_loca
 target_include_directories(loom_ai_session_storage PUBLIC src)
 target_link_libraries(loom_ai_session_storage PUBLIC loom_ai_history PluginRuntime::Qt)
 add_library(loom_ai_session_service STATIC src/catalog.cpp src/session_service.cpp src/activation.cpp src/enhancements.cpp
-    src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/workspace_search_admission.cpp src/workspace_search.cpp)
+    src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/workspace_search_admission.cpp src/workspace_search.cpp
+    src/presets.cpp src/skill_route.cpp src/questions.cpp)
 target_link_libraries(loom_ai_session_service PUBLIC loom_ai_session_storage)
 plugin_runtime_add_qt_plugin(loom_ai_session SOURCE src/plugin.cpp
     MODULE_ID org.loom.ai.session PLUGIN_ID loom.ai.session MODULE_VERSION ${PROJECT_VERSION} DATA_UNINSTALL)
@@ -45,4 +46,7 @@ if(BUILD_TESTING)
     add_executable(loom_ai_agent_scope_test tests/agent_scope.cpp)
     target_link_libraries(loom_ai_agent_scope_test PRIVATE loom_ai_session_service)
     add_test(NAME session.agent_scope COMMAND loom_ai_agent_scope_test)
+    add_executable(loom_ai_session_features_test tests/features.cpp)
+    target_link_libraries(loom_ai_session_features_test PRIVATE loom_ai_session_service)
+    add_test(NAME session.features COMMAND loom_ai_session_features_test)
 endif()

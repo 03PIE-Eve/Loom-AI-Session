@@ -69,11 +69,22 @@ bool AgentScope::accepts(const ModelStep& step) const
     return matches(step.referencedMaterials, refs);
 }
 
-bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 inputTokens, qint64 outputTokens)
+bool AgentScope::meter(qint64 inputTokens, qint64 outputTokens)
 {
-    if (step.cancel.isCancellationRequested() || inputTokens < 0 || outputTokens < 0 ||
+    if (inputTokens < 0 || outputTokens < 0 ||
         inputTokens > std::numeric_limits<qint64>::max() - usage.totalTokens ||
         outputTokens > std::numeric_limits<qint64>::max() - usage.totalTokens - inputTokens) return false;
+    ++usage.completedCalls;
+    if (inputTokens || outputTokens) ++usage.reportedCalls;
+    usage.inputTokens += inputTokens;
+    usage.outputTokens += outputTokens;
+    usage.totalTokens += inputTokens + outputTokens;
+    return true;
+}
+
+bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 inputTokens, qint64 outputTokens)
+{
+    if (step.cancel.isCancellationRequested()) return false;
     QSet<QString> wires;
     if (search && (!search->current() || !search->validResponse(reply.toolCalls) ||
         (reply.toolCalls.isEmpty() && reply.text.trimmed().isEmpty()))) return false;
@@ -83,11 +94,7 @@ bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 i
         if (wire.isEmpty() || wires.contains(wire) || (!search && (tools.isEmpty() || !material(materialId(call))))) return false;
         wires.insert(wire);
     }
-    ++usage.completedCalls;
-    if (inputTokens || outputTokens) ++usage.reportedCalls;
-    usage.inputTokens += inputTokens;
-    usage.outputTokens += outputTokens;
-    usage.totalTokens += inputTokens + outputTokens;
+    if (!meter(inputTokens, outputTokens)) return false;
     reads_.clear();
     reserved_.clear();
     checked_.clear();
@@ -103,6 +110,7 @@ bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 i
 
 bool AgentScope::finalReply(const AgentReply& reply) const
 {
+    if (featureFinal) return !calling && reply.text == *featureFinal && reply.references.isEmpty();
     return completed_ && !calling && reply.text == finalText_ && matches(reply.references, references_);
 }
 

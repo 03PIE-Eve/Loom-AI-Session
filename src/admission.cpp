@@ -1,4 +1,5 @@
 #include "session_service.hpp"
+#include "skill_route.hpp"
 #include <loom_ai/workspace_read_tool.hpp>
 #include <QCryptographicHash>
 #include <QFileInfo>
@@ -52,12 +53,16 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         if (intent.agent) {
             submission.mode = "agent";
             run->agent = std::make_shared<AgentScope>();
+            submission.presetId = intent.presetId;
+            run->agent->preset = intent.presetId;
+            if (intent.presetId == "skill-routing") run->agent->choices = routeDirectory(owner.presets());
         }
         if (intent.sessionId.isEmpty())
             submission.workspaceId = intent.workspaceId.isEmpty() && owner.snapshot_.selectedId.isEmpty()
                 ? owner.snapshot_.selectedWorkspaceId : intent.workspaceId;
         if (intent.search) {
             submission.presetId = workspaceSearchPreset;
+            run->agent->preset = workspaceSearchPreset;
             const auto& grant = *intent.search;
             for (const auto& item : owner.snapshot_.workspaces) {
                 if (item.id == grant.workspaceId && item.rootIdentity == grant.rootIdentity) {
@@ -71,6 +76,11 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             const auto& image = *intent.image;
             submission.image = HistoryImage{image.name, image.bytes, image.mime};
             request.image = GatewayImage{image.bytes, image.mime, image.approvedModel, image.approvedEndpoint};
+        }
+        if (intent.document) {
+            const auto& document = *intent.document;
+            submission.materials.append({document.name, document.utf8, true, document.approvedEndpoint});
+            if (!run->agent) request.materials.append({document.name, QString::fromUtf8(document.utf8), document.approvedEndpoint});
         }
     }
 
@@ -133,7 +143,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     {
         if (owner.retiring() || context.cancel.isCancellationRequested() || !owner.authorized(request.route))
             return fail(tr("本次发送已失效。"));
-        const bool automatic = owner.strategy_.has_value() && !file && !submission.image && !run->agent;
+        const bool automatic = owner.strategy_.has_value() && submission.materials.isEmpty() && !submission.image && !run->agent;
         owner.onDisk([self = shared_from_this(), automatic](HistoryLane::Storage& db) -> HistoryLane::Delivered {
             if (!db) throw std::runtime_error("History is not open");
             auto& input = self->submission;
@@ -151,6 +161,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                         throw std::runtime_error("The search workspace changed");
                     return self->commit(*db);
                 }
+                if (input.presetId == "skill-routing" || isSkillPreset(input.presetId)) return self->commit(*db);
                 const auto eligible = self->history(*db);
                 if (automatic && eligible && self->context.turns.size() - self->context.covered >= 2)
                     return [self] { self->prepare(); };
@@ -166,6 +177,8 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         const auto& id = submission.conversationId;
         const auto turns = store.turns(id);
         expected = store.activeSummary(id);
+        if (expected && (expected->model != submission.model || expected->endpoint != submission.endpoint))
+            throw std::runtime_error("现有摘要属于另一模型，请恢复原文或切回原模型。");
         for (const auto& turn : turns) {
             if (turn.status == "running" || turn.status == "cancelling")
                 throw std::runtime_error("请先等待当前回答完成。");
@@ -181,6 +194,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                 context.activeText = expected->text;
             }
         }
+        if (expected && !context.covered) throw std::runtime_error("摘要对应的问答已失效，请恢复原文。");
         const auto text = contextTextTurns(turns, submission);
         return text && text->size() == context.turns.size();
     }
@@ -243,7 +257,20 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         run->admission = db.submit(submission, update, [this] {
             return context.cancel.isCancellationRequested() || owner.lifetime_.isCancellationRequested();
         });
-        if (file && !run->admission.replayed) {
+        if (submission.presetId == "user-question" && !run->admission.replayed) {
+            const auto& record = run->admission;
+            const auto ownerRow = db.conversation(record.conversationId);
+            run->question = std::make_shared<Question>();
+            run->question->scope = {db.reminderScope(), record.conversationId, ownerRow->workspaceId, record.runId};
+            QJsonArray messages;
+            for (const auto& message : request.messages)
+                messages.append(QJsonObject{{"role", message.role}, {"content", message.text}});
+            if (!db.openUserQuestion(record, run->question->scope, messages)) {
+                db.finish(record.runId, record.attemptId, HistoryOutcome::Failed, tr("无法保存本次提问的上下文。"));
+                throw std::runtime_error("Failed to admit the question scope");
+            }
+        }
+        if (!submission.materials.isEmpty() && !run->admission.replayed) {
             // Material IDs are minted by the owner transaction, never by the UI.
             for (const auto& turn : db.turns(run->admission.conversationId)) {
                 if (turn.runId != run->admission.runId) continue;
@@ -283,12 +310,24 @@ pr::Task<void> SessionService::submit(SubmitIntent intent)
         return invalid(tr("请确认当前模型和端点后重试。"));
     if (intent.agent && (!agent_ || !harness_ || intent.image))
         return invalid(tr("增强模式需要 Agent 和 Harness，图片仅支持直接问答。"));
-    if (intent.search && (!intent.agent || !snapshot_.searchAvailable || intent.file || intent.image ||
+    if (!intent.presetId.isEmpty() && (!intent.agent || intent.search || intent.file || intent.document || intent.image ||
+        (intent.presetId == "user-question" ? !questions_ : !offers(intent.presetId))))
+        return invalid(tr("请重新选择可用的纯文本模式。"));
+    if (intent.search && (!intent.agent || !snapshot_.searchAvailable || intent.file || intent.document || intent.image ||
         intent.search->workspaceId.isEmpty() || intent.search->rootIdentity.isEmpty() ||
         (!intent.sessionId.isEmpty() && intent.sessionId != snapshot_.selectedId)))
         return invalid(tr("请在当前工作区选择检索目录，检索模式不接受附件。"));
-    if (intent.agent && intent.file && materialTools().isEmpty())
+    if (intent.agent && (intent.file || intent.document) && materialTools().isEmpty())
         return invalid(tr("请启用 Materials 后再交给智能体读取。"));
+    if (intent.document) {
+        const auto& item = *intent.document;
+        if (intent.file || intent.image || item.approvedModel != route.model || item.approvedEndpoint != route.endpoint ||
+            item.name.trimmed().isEmpty() || item.name.size() > 255 || !item.name.isValidUtf16() || item.name.contains('/') ||
+            item.name.contains('\\') || item.name.contains(':') || item.name == "." || item.name == ".." ||
+            std::any_of(item.name.cbegin(), item.name.cend(), [](QChar ch) { return ch.category() == QChar::Other_Control; }) ||
+            item.utf8.isEmpty() || item.utf8.size() > 4 * 1024 * 1024 || item.utf8.contains('\0') ||
+            QString::fromUtf8(item.utf8).toUtf8() != item.utf8) return invalid(tr("请重新确认本轮文本附件。"));
+    }
     if (intent.image && (!route.imageInputEnabled || intent.file || intent.image->approvedEndpoint != route.endpoint ||
                          intent.image->approvedModel != route.model))
         return invalid(tr("请为当前模型确认一张图片。"));

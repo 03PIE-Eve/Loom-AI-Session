@@ -35,12 +35,14 @@ SessionService::SessionService(pr::ServiceRef<GatewayPort> gateway, HistoryLocat
     connect(&retirementCheck_, &QTimer::timeout, this, [this] {
         if (retiring()) stop();
     });
+    connect(&presetCheck_, &QTimer::timeout, this, &SessionService::refreshPresets);
 }
 
 Task SessionService::open(pr::CancellationToken lifetime)
 {
     lifetime_ = lifetime;
     retirementCheck_.start(25);
+    presetCheck_.start(350);
     return openDirectory(location_.directory, true);
 }
 
@@ -58,6 +60,7 @@ Task SessionService::stop()
     if (!stopping_) {
         stopping_ = true;
         retirementCheck_.stop();
+        presetCheck_.stop();
         observers_.clear();
         summaryObservers_.clear();
         invalidatePreview();
@@ -146,6 +149,7 @@ void SessionService::publish()
     if (retiring()) return;
     ++snapshot_.revision;
     snapshot_.agentAvailable = agent_ && harness_;
+    snapshot_.questionAvailable = snapshot_.agentAvailable && questions_;
     snapshot_.searchAvailable = snapshot_.agentAvailable && files_ && searchService<AgentPresetPort>()
         && searchService<WorkspaceSearchToolPort>();
     // Observers can detach themselves or open a new view from this callback.
@@ -167,6 +171,7 @@ void SessionService::replace(ViewState state)
     summaries_.sessionId = state.selectedId;
     summaries_.activeText = state.active;
     state.revision = snapshot_.revision;
+    state.presets = snapshot_.presets;
     for (auto& turn : state.turns) {
         if (turn.running) {
             const auto run = runs_.value(turn.runId);
@@ -269,6 +274,10 @@ void SessionService::dispatch(const std::shared_ptr<Run>& run, GatewayRequest re
 Task SessionService::cancel(QString runId)
 {
     auto run = runs_.value(runId);
+    if (!run && !retiring()) {
+        for (const auto& turn : std::as_const(snapshot_.turns))
+            if (turn.runId == runId && turn.question) return cancelQuestion(*turn.question);
+    }
     if (!run || run->finishing || retiring()) return invalid(tr("此运行已经结束。"));
     if (!run->stop.requestCancel()) return pr::completedTask();
     pr::Promise<void> done;
@@ -295,7 +304,7 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
     const auto admission = run->admission;
     const auto references = outcome == HistoryOutcome::Completed ? run->references : QStringList{};
     const auto directory = run->agent ? run->agent->directory : WorkspaceSearchScope{};
-    onDisk([this, admission, outcome, text = std::move(text), usage, references, directory,
+    onDisk([this, admission, outcome, text = std::move(text), usage, references, directory, question = run->question,
             metadata = run->searchMetadata, artifact = run->artifact](HistoryLane::Storage& db) {
         QString search;
         if (outcome == HistoryOutcome::Completed && !metadata.isEmpty()) {
@@ -304,8 +313,10 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
                 db->workspaceRootMatches(directory.workspaceId, directory.root.path, directory.root.identity))
                 search = metadata;
         }
-        if (!db->finish(admission.runId, admission.attemptId, outcome, text, references, usage, {}, search,
-                        search.isEmpty() ? std::nullopt : artifact))
+        const bool saved = question ? db->finishUserQuestion(question->scope, outcome, text, usage)
+            : db->finish(admission.runId, admission.attemptId, outcome, text, references, usage, {}, search,
+                         search.isEmpty() ? std::nullopt : artifact);
+        if (!saved)
             throw std::runtime_error("The active attempt changed before completion");
         return [this, admission, state = catalog_.read(*db)] {
             runs_.remove(admission.runId);

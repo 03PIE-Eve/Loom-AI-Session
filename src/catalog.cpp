@@ -33,6 +33,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         turn.runId = record.runId;
         turn.prompt = record.prompt;
         turn.agent = record.mode == "agent";
+        turn.presetId = record.presetId;
         turn.model = record.model;
         turn.endpoint = record.endpoint;
         if (!record.materials.isEmpty()) turn.materialName = record.materials.first().name;
@@ -45,6 +46,14 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         state.busy |= turn.running;
         positions.insert(turn.runId, state.turns.size());
         state.turns.append(turn);
+    }
+    if (const auto owner = store.conversation(selection)) {
+        const auto record = store.userQuestion(selection, owner->archived, owner->workspaceId);
+        if (record && !record->exchanges.isEmpty() && positions.contains(record->scope.runId) &&
+            (record->state == HistoryUserQuestionState::Pending || record->state == HistoryUserQuestionState::Answered)) {
+            state.turns[positions.value(record->scope.runId)].question = record->exchanges.last().batch;
+            state.busy = true;
+        }
     }
     for (const auto& event : store.eventsAfter(selection, 0)) {
         const int index = positions.value(event.runId, -1);
@@ -62,7 +71,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
             const auto usage = QJsonDocument::fromJson(event.text.toUtf8()).object();
             turn.inputTokens = usage.value("inputTokens").toVariant().toLongLong();
             turn.outputTokens = usage.value("outputTokens").toVariant().toLongLong();
-        } else if (!event.updateId.isEmpty()) turn.events.append({event.updateId, event.kind, event.text});
+        } else if (!event.updateId.isEmpty()) turn.events.append({event.updateId, event.kind, event.text, event.planStepChecked});
     }
     return state;
 }

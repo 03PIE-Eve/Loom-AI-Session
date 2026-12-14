@@ -6,6 +6,7 @@
 #include <loom_ai/compaction.hpp>
 #include <loom_ai/agent_presets.hpp>
 #include <loom_ai/material_source.hpp>
+#include <loom_ai/planning.hpp>
 #include <loom_ai/workspace_files.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <QHash>
@@ -15,7 +16,8 @@
 namespace loom_ai {
 
 class SessionService final : public QObject, public ports::SessionPort, public ports::SessionSummaryPort,
-                             public ports::ModelPort, public ports::MaterialSourcePort {
+                             public ports::ModelPort, public ports::MaterialSourcePort, public ports::PlanningPort,
+                             public ports::SkillModelPort, public ports::SkillRoutingPort, public ports::UserQuestionModelPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -33,8 +35,19 @@ public:
     plugin_runtime::Result<ports::Material> checkout(const QString&, const QString&, const QString&) override;
     void discard(const QString&, const QString&, const QString&) override;
     plugin_runtime::Task<void> openSearchArtifact(QString, QString, std::shared_ptr<ports::WorkspaceSearchArtifact>) override;
+    ports::Task checkStep(QString, QString, bool) override;
+    ports::Task plan(const QString&, plugin_runtime::CancellationToken, std::shared_ptr<ports::PlanReply>) override;
+    ports::Task generateWithSkill(QString, QString, QString, plugin_runtime::CancellationToken, ports::Delta,
+                                  std::shared_ptr<ports::AgentReply>) override;
+    ports::Task choose(QString, QVector<ports::SkillRouteChoice>, plugin_runtime::CancellationToken, ports::Delta,
+                       std::shared_ptr<ports::ModelReply>) override;
+    ports::Task apply(QString, QString, QString, plugin_runtime::CancellationToken, ports::Delta,
+                      std::shared_ptr<ports::ModelReply>) override;
+    ports::Task respond(ports::UserQuestionBatch, ports::UserQuestionSubmission, ports::ModelRoute) override;
+    ports::Task generate(ports::UserQuestionScope, ports::ModelStep, ports::Delta, std::shared_ptr<ports::ModelReply>) override;
     std::shared_ptr<AgentScope> searchScope(const QString&) const;
     template<class Port> using Binding = std::optional<plugin_runtime::ServiceRef<Port>>;
+    void questions(Binding<ports::UserQuestionPort>);
     template<class Port> void bindSearch(Binding<Port> value)
     {
         std::get<Binding<Port>>(searchServices_) = std::move(value);
@@ -52,12 +65,19 @@ private:
     using Observer = std::function<void(const ports::SessionSnapshot&)>;
     using SummaryObserver = std::function<void(const ports::SummarySnapshot&)>;
     struct ViewState : ports::SessionSnapshot { QString active; };
+    struct Question {
+        ports::UserQuestionScope scope;
+        QJsonArray continuation;
+        std::optional<ports::UserQuestionBatch> offered;
+        HistoryUserQuestionWire wire;
+    };
     struct Run {
         HistoryAdmission admission;
         plugin_runtime::CancellationSource stop;
         QString draft;
         QStringList references;
         std::shared_ptr<AgentScope> agent;
+        std::shared_ptr<Question> question;
         QString pendingAction, pendingSummary;
         QString searchMetadata;
         std::optional<HistoryWorkspaceSearchReference> artifact;
@@ -90,6 +110,14 @@ private:
     bool beginSearch(const std::shared_ptr<Run>&, ports::GatewayRequest&);
     bool searchTools(ports::ModelStep&, ports::GatewayRequest&, AgentScope&) const;
     void collectSearchResult(const std::shared_ptr<Run>&);
+    void refreshPresets();
+    QVector<ports::AgentPreset> presets() const;
+    bool offers(const QString&) const;
+    ports::Task featureCall(const std::shared_ptr<Run>&, ports::GatewayRequest, ports::Delta,
+                            std::function<bool(const ports::GatewayReply&)>);
+    void ask(const std::shared_ptr<Run>&, std::optional<ports::UserQuestionBatch> = {},
+             std::optional<ports::UserQuestionSubmission> = {});
+    ports::Task cancelQuestion(ports::UserQuestionBatch);
     std::optional<ports::WorkspaceSearchArtifact> artifact(const ports::WorkspaceSearchArtifactKey&) const;
     void settle(const std::shared_ptr<Run>&, HistoryOutcome, QString, ModelUsage = {});
     void closeWhenIdle();
@@ -108,6 +136,7 @@ private:
     plugin_runtime::CancellationToken lifetime_;
     plugin_runtime::Promise<void> closed_;
     QTimer retirementCheck_;
+    QTimer presetCheck_;
     bool switching_ = false, stopping_ = false, closing_ = false;
     int pending_ = 0;
     std::shared_ptr<plugin_runtime::CancellationSource> admission_;
@@ -119,6 +148,7 @@ private:
                Binding<ports::WorkspaceQueryToolPort>, Binding<ports::WorkspaceReadToolPort>,
                Binding<ports::WorkspaceSearchArtifactPort>> searchServices_;
     bool admittingSearch_ = false;
+    Binding<ports::UserQuestionPort> questions_;
     ports::SessionSnapshot snapshot_;
     QVector<std::weak_ptr<Observer>> observers_;
     QHash<QString, std::shared_ptr<Run>> runs_;

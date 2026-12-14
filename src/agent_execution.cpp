@@ -69,6 +69,9 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
         return settle(run, HistoryOutcome::Failed, tr("工作区检索服务不可用。"));
     scope.baseline = std::move(baseline);
     if (!activeAgent(run)) return settle(run, HistoryOutcome::Cancelled, {});
+    if (run->question) return ask(run);
+    if (!scope.preset.isEmpty() && !searchService<AgentPresetPort>())
+        return settle(run, HistoryOutcome::Failed, tr("所选模式已停用。"));
     if (!scope.materials.isEmpty()) {
         scope.tools = materialTools();
         if (scope.tools.isEmpty()) return settle(run, HistoryOutcome::Failed, tr("材料读取工具已停用。"));
@@ -79,10 +82,10 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
     auto answer = std::make_shared<AgentReply>();
     const Delta delta = [this, run](const QString& part) { stream(run, part); };
     const Update event = [this, run](const PublicUpdate& value) { update(run, value); };
-    auto pending = scope.search
+    auto pending = !scope.preset.isEmpty()
         ? searchService<AgentPresetPort>()->invoke([this, run, input, answer, delta, event](AgentPresetPort& presets) {
             if (!activeAgent(run)) return denied(tr("本次检索的授权已失效。"));
-            return presets.start({input, workspaceSearchPreset}, delta, event, answer);
+            return presets.start({input, run->agent->preset}, delta, event, answer);
         })
         : agent_->invoke([this, run, input, answer, delta, event](AgentPort& agent) {
             if (!activeAgent(run)) return denied(tr("本次运行的授权已失效。"));
@@ -109,6 +112,8 @@ Task SessionService::generate(ModelStep step, Delta delta, std::shared_ptr<Model
     if (!output || !activeAgent(run))
         return denied(tr("模型输入与本次运行或已批准的工具结果不符。"));
     auto& scope = *run->agent;
+    if (!scope.search && !scope.preset.isEmpty() && scope.preset != "analysis")
+        return denied(tr("当前模式不允许通用模型调用。"));
     if (scope.search && scope.search->omitOptionalReadOffer() && step.tools.size() == 1 &&
         step.tools.first().name == workspaceReadToolName) step.tools.clear();
     if (!scope.accepts(step)) return denied(tr("模型步骤与已批准的工具结果不符。"));
@@ -176,8 +181,24 @@ void SessionService::discard(const QString& id, const QString& action, const QSt
 
 void SessionService::update(const std::shared_ptr<Run>& run, PublicUpdate event)
 {
-    if (!activeAgent(run) || event.id.isEmpty() || event.id.startsWith("session.decision/") ||
-        event.kind.startsWith("decision_")) return;
+    if (!activeAgent(run)) {
+        run->stop.requestCancel();
+        return;
+    }
+    if (event.id.isEmpty() || event.id.startsWith("session.decision/") || event.kind.startsWith("decision_")) return;
+    const auto& scope = *run->agent;
+    if (event.kind == "plan_step") {
+        if (scope.preset != "plan" || !scope.featureFinal) return;
+        const auto lines = scope.featureFinal->split('\n');
+        const int number = event.id.section('.', -1).toInt();
+        if (number < 1 || number > lines.size() || event.id != "plan.step." + QString::number(number) ||
+            lines.at(number - 1) != "- [ ] " + event.text) return;
+    }
+    if (event.kind == "skill_activated" || event.id == "skill.activated") {
+        const auto& selected = scope.preset == "skill-routing" ? scope.selectedSkill : scope.preset;
+        if (event.kind != "skill_activated" || event.id != "skill.activated" || !isSkillPreset(selected) ||
+            event.text != selected) return;
+    }
     if (event.kind == "approval_requested") {
         // Never display an approval scope supplied by the requesting agent.
         event.text = run->agent->approval(event.id);
