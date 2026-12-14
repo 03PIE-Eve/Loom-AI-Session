@@ -109,6 +109,13 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         auto read = context.provide<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey},
                 std::make_shared<workspace::Read>(lookup));
         if (!read.hasValue()) return pr::failedTask(read.error());
+        auto retain = context.provide<WorkspaceReadArtifactAuthorizationPort>({workspaceReadArtifactAuthorizationKey}, session);
+        if (!retain.hasValue()) return pr::failedTask(retain.error());
+        auto previews = context.provide<ReadArtifactSessionPort>({readArtifactSessionKey}, session);
+        if (!previews.hasValue()) return pr::failedTask(previews.error());
+        const auto originals = bindOptional<WorkspaceReadArtifactPort>(context, workspaceReadArtifactKey,
+                    session, &SessionService::bindReadArtifacts);
+        if (!originals.hasValue()) return pr::failedTask(originals.error());
         const auto presets = bindOptional<AgentPresetPort>(context, agentPresetsKey, session, &SessionService::bindSearch<AgentPresetPort>);
         if (!presets.hasValue()) return pr::failedTask(presets.error());
         const auto search = bindOptional<WorkspaceSearchToolPort>(context, workspaceSearchToolKey,
@@ -150,6 +157,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<GoalWorkspaceSearchModelPort>({goalWorkspaceSearchModelKey}),
         pr::ServiceOutput::of<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey}),
+        pr::ServiceOutput::of<WorkspaceReadArtifactAuthorizationPort>({workspaceReadArtifactAuthorizationKey}),
+        pr::ServiceOutput::of<ReadArtifactSessionPort>({readArtifactSessionKey}),
         pr::ServiceOutput::of<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey})});
     const auto child = root.inject(publisher);
     return child.hasValue() ? pr::completedTask() : pr::failedTask(child.error());

@@ -199,6 +199,10 @@ void verify()
     }));
     until([&] { return calendar->rows.contains("template"); }, "No recurring timing");
     auto& slot = calendar->rows["template"];
+    // A recurring occurrence must be strictly later than the committed grant.
+    // On fast machines both writes can fall in the same wall-clock tick.
+    const auto armedAt = QDateTime::currentMSecsSinceEpoch();
+    until([&] { return QDateTime::currentMSecsSinceEpoch() > armedAt; }, "Calendar clock stalled");
     const auto occurrence = QDateTime::currentMSecsSinceEpoch();
     slot.firstAtUtcMs = slot.pendingAtUtcMs = occurrence;
     slot.nextAtUtcMs = occurrence + 86400000;

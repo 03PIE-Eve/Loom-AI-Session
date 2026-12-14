@@ -68,6 +68,8 @@ Task SessionService::stop()
         workflowView_.observers.clear();
         goalView_.observers.clear();
         titlePermission_.requestCancel();
+        readLifetime_.requestCancel();
+        revokeReadGrant();
         invalidatePreview();
         if (admission_) admission_->requestCancel();
         if (rootChange_) rootChange_->requestCancel();
@@ -112,6 +114,7 @@ Task SessionService::openDirectory(QString directory, bool initial)
     if (!initial && location_.choiceFile.isEmpty()) return invalid(tr("当前实例已指定历史目录。"));
     pr::Promise<void> done;
     switching_ = true;
+    revokeReadGrant();
     if (!initial) {
         titlePermission_.requestCancel();
         titlePermission_ = pr::CancellationSource{};
@@ -176,6 +179,11 @@ void SessionService::publish()
 
 void SessionService::replace(ViewState state)
 {
+    if (snapshot_.selectedId != state.selectedId || snapshot_.selectedWorkspaceId != state.selectedWorkspaceId ||
+        state.archived != archived_ || (readGrant_ && !state.readArtifacts.contains(readGrant_->reference.key.runId)))
+        revokeReadGrant();
+    archived_ = state.archived;
+    readArtifacts_ = std::move(state.readArtifacts);
     if (state.selectedId != summaries_.sessionId || state.active != summaries_.activeText || state.busy)
         invalidatePreview();
     summaries_.sessionId = state.selectedId;
@@ -210,6 +218,10 @@ Task SessionService::command(SessionCommand command)
     if (retiring() || switching_) return invalid(tr("会话服务不可用。"));
     if (admission_ && command.action != SessionAction::Search) return invalid(tr("正在准备本轮上下文。"));
     if (command.action == SessionAction::OpenHistory) return openDirectory(command.value, false);
+    if (command.action == SessionAction::Select || command.action == SessionAction::Archive ||
+        command.action == SessionAction::Move || command.action == SessionAction::Branch ||
+        command.action == SessionAction::SetWorkspaceRoot || command.action == SessionAction::RemoveWorkspace)
+        revokeReadGrant();
     for (const auto& run : runs_) {
         if (run->goal && ((command.sessionId == run->admission.conversationId &&
             (command.action == SessionAction::Archive || command.action == SessionAction::Move)) ||
@@ -260,7 +272,8 @@ void SessionService::dispatch(const std::shared_ptr<Run>& run, GatewayRequest re
     if (run->agent) return startAgent(run, std::move(request));
     auto reply = std::make_shared<std::optional<pr::Result<GatewayReply>>>();
     auto called = gateway_.invoke([this, request = std::move(request), run, reply](GatewayPort& gateway) mutable {
-        if (retiring() || request.cancel.isCancellationRequested())
+        if (retiring() || request.cancel.isCancellationRequested() ||
+            (run->retainPermission && (run->retainPermission->isCancellationRequested() || !readAvailable())))
             return pr::failedTask(pr::makeError(pr::ErrorCode::OperationCancelled, "Cancelled before dispatch"));
         if (!sameRoute(gateway.current(), request.route)) return invalid(tr("模型设置已变更。"));
         auto task = gateway.generate(std::move(request), [this, run](QString delta) {
@@ -333,8 +346,11 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
     const auto admission = run->admission;
     const auto references = outcome == HistoryOutcome::Completed ? run->references : QStringList{};
     const auto directory = run->agent ? run->agent->directory : WorkspaceSearchScope{};
+    const auto retained = run->retainPermission && run->agent && run->agent->search && readAvailable()
+        ? run->agent->search->retainedRead() : std::nullopt;
     onDisk([this, admission, outcome, text = std::move(text), usage, references, directory, question = run->question,
             metadata = run->searchMetadata, artifact = run->artifact, route = run->titleRoute,
+            retained, retention = run->retainPermission,
             permission = run->titlePermission](HistoryLane::Storage& db) {
         QString search;
         if (outcome == HistoryOutcome::Completed && !metadata.isEmpty()) {
@@ -343,9 +359,14 @@ void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outc
                 db->workspaceRootMatches(directory.workspaceId, directory.root.path, directory.root.identity))
                 search = metadata;
         }
+        std::optional<HistoryWorkspaceReadReference> original;
+        if (!search.isEmpty() && retained && retention && !retention->isCancellationRequested()) {
+            original = HistoryWorkspaceReadReference{db->reminderScope(), directory.workspaceId, retained->selection.relativeFile,
+                                                      workspaceSearchScopeDigest(directory), retained->key};
+        }
         const bool saved = question ? db->finishUserQuestion(question->scope, outcome, text, usage)
             : db->finish(admission.runId, admission.attemptId, outcome, text, references, usage, {}, search,
-                         search.isEmpty() ? std::nullopt : artifact);
+                         search.isEmpty() ? std::nullopt : artifact, original);
         if (!saved)
             throw std::runtime_error("The active attempt changed before completion");
         std::optional<QString> prompt;
