@@ -9,6 +9,8 @@ using namespace ports;
 SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) const
 {
     ViewState state;
+    state.details.historyId = store.reminderScope();
+    state.details.sessionId = state.workflows.sessionId = selection;
     QSet<QString> matches;
     if (!filter.isEmpty()) {
         for (bool archived : {false, true})
@@ -18,11 +20,12 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         state.workspaces.append({workspace.id, workspace.name, workspace.rootPath, workspace.rootIdentity});
     state.selectedWorkspaceId = pendingWorkspace;
     for (const auto& conversation : store.catalogConversations()) {
+        state.details.catalog.append({conversation.id, conversation.title, conversation.workspaceId,
+                                      conversation.pinned, conversation.archived, conversation.sourceConversationId});
         if (conversation.id == selection) state.selectedWorkspaceId = conversation.workspaceId;
         if (!filter.isEmpty() && !conversation.title.contains(filter, Qt::CaseInsensitive)
             && !matches.contains(conversation.id)) continue;
-        state.sessions.append({conversation.id, conversation.title, conversation.workspaceId,
-                               conversation.pinned, conversation.archived, conversation.sourceConversationId});
+        state.sessions.append(state.details.catalog.last());
     }
     state.selectedId = selection;
     if (selection.isEmpty()) return state;
@@ -38,6 +41,7 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         turn.endpoint = record.endpoint;
         if (!record.materials.isEmpty()) turn.materialName = record.materials.first().name;
         if (record.image) turn.materialName = record.image->name;
+        if (record.image) state.details.imageNames.insert(turn.runId, record.image->name);
         turn.running = record.status == "running" || record.status == "cancelling";
         turn.cancelled = record.status == "cancelled" || record.status == "interrupted";
         if (record.status == "failed") turn.error = record.text;
@@ -48,6 +52,26 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         state.turns.append(turn);
     }
     if (const auto owner = store.conversation(selection)) {
+        auto& info = state.details;
+        const auto stats = store.statistics(selection);
+        info.tasks = stats.tasks;
+        info.runs = stats.runs;
+        info.completedRuns = stats.completedRuns;
+        info.inputTokens = stats.usage.inputTokens;
+        info.outputTokens = stats.usage.outputTokens;
+        info.completedCalls = stats.usage.completedCalls;
+        info.reportedCalls = stats.usage.reportedCalls;
+        for (const auto& review : store.delegatedReviews(selection))
+            info.reports.append({review.runId, review.childId, "delegated-review", review.prompt, review.report,
+                                 review.model, "completed", {}});
+        for (const auto& link : store.teamResultLinks(selection, owner->archived, owner->workspaceId)) {
+            const auto report = store.teamRoleResult(selection, link.runId, link.childId, owner->archived, owner->workspaceId);
+            if (report) info.reports.append({link.runId, link.childId, teamTextRoleId(report->role), report->prompt,
+                                             report->report, report->model, report->status, report->error});
+        }
+        for (const auto& item : store.workflows(selection, owner->archived, owner->workspaceId)) {
+            if (!item.revoked && !item.schedule) state.workflows.workflows.append(item.snapshot);
+        }
         const auto record = store.userQuestion(selection, owner->archived, owner->workspaceId);
         if (record && !record->exchanges.isEmpty() && positions.contains(record->scope.runId) &&
             (record->state == HistoryUserQuestionState::Pending || record->state == HistoryUserQuestionState::Answered)) {

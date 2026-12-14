@@ -7,6 +7,8 @@
 #include <loom_ai/agent_presets.hpp>
 #include <loom_ai/material_source.hpp>
 #include <loom_ai/planning.hpp>
+#include <loom_ai/workflow_session.hpp>
+#include <loom_ai/delegated_review.hpp>
 #include <loom_ai/workspace_files.hpp>
 #include <plugin_runtime/qt/scheduler.hpp>
 #include <QHash>
@@ -17,7 +19,9 @@ namespace loom_ai {
 
 class SessionService final : public QObject, public ports::SessionPort, public ports::SessionSummaryPort,
                              public ports::ModelPort, public ports::MaterialSourcePort, public ports::PlanningPort,
-                             public ports::SkillModelPort, public ports::SkillRoutingPort, public ports::UserQuestionModelPort {
+                             public ports::SkillModelPort, public ports::SkillRoutingPort, public ports::UserQuestionModelPort,
+                             public ports::SessionDetailsPort, public ports::WorkflowSessionPort, public ports::WorkflowStageModelPort,
+                             public ports::DelegatedReviewPort, public ports::TeamTextModelPort {
 public:
     SessionService(plugin_runtime::ServiceRef<ports::GatewayPort>, HistoryLocation, QString profile);
     plugin_runtime::Task<void> open(plugin_runtime::CancellationToken);
@@ -48,6 +52,21 @@ public:
     std::shared_ptr<AgentScope> searchScope(const QString&) const;
     template<class Port> using Binding = std::optional<plugin_runtime::ServiceRef<Port>>;
     void questions(Binding<ports::UserQuestionPort>);
+    void team(Binding<ports::TeamTextPort>);
+    void workflow(Binding<ports::WorkflowTemplatePort>);
+    std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::SessionDetailsSnapshot&)>) override;
+    std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::WorkflowSessionSnapshot&)>) override;
+    ports::Task diagnostics(QString, std::shared_ptr<ports::SessionDiagnostic>) override;
+    ports::Task historyImage(QString, QString, std::shared_ptr<ports::SessionImage>) override;
+    ports::Task review(QString, QString, plugin_runtime::CancellationToken, ports::Delta,
+                       std::shared_ptr<ports::AgentReply>) override;
+    ports::Task generate(ports::TeamTextModelRequest, plugin_runtime::CancellationToken,
+                         std::shared_ptr<ports::TeamTextModelReply>) override;
+    ports::Task start(ports::SubmitIntent, QString, QVector<ports::WorkflowTextField>) override;
+    ports::Task resume(ports::WorkflowRunIdentity, ports::ModelRoute) override;
+    ports::Task cancel(ports::WorkflowRunIdentity) override;
+    ports::Task generate(ports::WorkflowStagePrompt, plugin_runtime::CancellationToken,
+                         std::shared_ptr<QJsonObject>) override;
     template<class Port> void bindSearch(Binding<Port> value)
     {
         std::get<Binding<Port>>(searchServices_) = std::move(value);
@@ -64,7 +83,19 @@ public:
 private:
     using Observer = std::function<void(const ports::SessionSnapshot&)>;
     using SummaryObserver = std::function<void(const ports::SummarySnapshot&)>;
-    struct ViewState : ports::SessionSnapshot { QString active; };
+    struct ViewState : ports::SessionSnapshot {
+        QString active;
+        ports::SessionDetailsSnapshot details;
+        ports::WorkflowSessionSnapshot workflows;
+    };
+    template<class State> struct Channel {
+        using Callback = std::function<void(const State&)>;
+        QVector<std::weak_ptr<Callback>> observers;
+        State value;
+        quint64 revision = 0;
+        std::unique_ptr<ports::SessionSubscription> subscribe(Callback);
+        void publish(State);
+    };
     struct Question {
         ports::UserQuestionScope scope;
         QJsonArray continuation;
@@ -78,6 +109,10 @@ private:
         QStringList references;
         std::shared_ptr<AgentScope> agent;
         std::shared_ptr<Question> question;
+        std::optional<ports::TeamTextIdentity> team;
+        std::optional<HistoryWorkflow> workflow;
+        QSet<QString> requestedStages;
+        bool userCancelled = false;
         QString pendingAction, pendingSummary;
         QString searchMetadata;
         std::optional<HistoryWorkspaceSearchReference> artifact;
@@ -118,6 +153,13 @@ private:
     void ask(const std::shared_ptr<Run>&, std::optional<ports::UserQuestionBatch> = {},
              std::optional<ports::UserQuestionSubmission> = {});
     ports::Task cancelQuestion(ports::UserQuestionBatch);
+    std::optional<ports::TeamTextDefinition> teamDefinition() const;
+    void startTeam(const std::shared_ptr<Run>&, ports::GatewayRequest);
+    void runWorkflow(const std::shared_ptr<Run>&, bool resume);
+    void admitWorkflow(HistoryWorkflow, ports::ModelRoute, bool resume, ViewState, plugin_runtime::Promise<void>);
+    void workflowUpdate(const std::shared_ptr<Run>&, ports::WorkflowRunSnapshot, bool final);
+    void workflowFailure(const std::shared_ptr<Run>&, QString);
+    void refreshTemplates(ports::WorkflowSessionSnapshot&) const;
     std::optional<ports::WorkspaceSearchArtifact> artifact(const ports::WorkspaceSearchArtifactKey&) const;
     void settle(const std::shared_ptr<Run>&, HistoryOutcome, QString, ModelUsage = {});
     void closeWhenIdle();
@@ -149,6 +191,10 @@ private:
                Binding<ports::WorkspaceSearchArtifactPort>> searchServices_;
     bool admittingSearch_ = false;
     Binding<ports::UserQuestionPort> questions_;
+    Binding<ports::TeamTextPort> team_;
+    Binding<ports::WorkflowTemplatePort> workflows_;
+    Channel<ports::SessionDetailsSnapshot> details_;
+    Channel<ports::WorkflowSessionSnapshot> workflowView_;
     ports::SessionSnapshot snapshot_;
     QVector<std::weak_ptr<Observer>> observers_;
     QHash<QString, std::shared_ptr<Run>> runs_;

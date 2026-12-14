@@ -48,11 +48,13 @@ QVector<AgentPreset> SessionService::presets() const
     const auto status = provider->withService([&](AgentPresetPort& catalog) {
         for (const auto& item : catalog.presets()) {
             const auto& id = item.id;
-            if (id == "analysis" || id == "plan" || id == "skill-routing" ||
+            if (id == "analysis" || id == "plan" || id == "skill-routing" || id == "delegated-review" ||
                 (isSkillPreset(id) && !isWorkspaceSearchSkillPreset(id))) supported.append(item);
         }
     });
-    return status.hasValue() ? supported : QVector<AgentPreset>{};
+    if (!status.hasValue()) return {};
+    if (const auto definition = teamDefinition()) supported.append({teamTextPreset, definition->label});
+    return supported;
 }
 
 bool SessionService::offers(const QString& preset) const

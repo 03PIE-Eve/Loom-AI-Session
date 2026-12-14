@@ -20,6 +20,8 @@ void verify()
     require(provider.publish().hasValue(), "Gateway failed to publish");
     until([&] { return lookup().hasValue(); }, "Session did not activate");
 
+    require(!kernel.services().find<SessionPort>({"loom.ai.session", 1}).hasValue(), "old UI can still bind incompatible Session");
+    require(!kernel.services().find<GatewayPort>({"loom.ai.gateway", 1}).hasValue(), "old caller can bind incompatible Gateway");
     SessionSnapshot view;
     std::unique_ptr<SessionSubscription> observer;
     auto subscribe = [&] {

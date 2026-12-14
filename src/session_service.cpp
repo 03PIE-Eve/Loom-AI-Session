@@ -63,6 +63,8 @@ Task SessionService::stop()
         presetCheck_.stop();
         observers_.clear();
         summaryObservers_.clear();
+        details_.observers.clear();
+        workflowView_.observers.clear();
         invalidatePreview();
         if (admission_) admission_->requestCancel();
         if (rootChange_) rootChange_->requestCancel();
@@ -186,6 +188,11 @@ void SessionService::replace(ViewState state)
     snapshot_ = std::move(state);
     publish();
     publishSummary();
+    if (!retiring()) {
+        refreshTemplates(state.workflows);
+        details_.publish(std::move(state.details));
+        workflowView_.publish(std::move(state.workflows));
+    }
 }
 
 Task SessionService::command(SessionCommand command)
@@ -231,6 +238,7 @@ void SessionService::stream(const std::shared_ptr<Run>& run, const QString& delt
 
 void SessionService::dispatch(const std::shared_ptr<Run>& run, GatewayRequest request)
 {
+    if (run->team) return startTeam(run, std::move(request));
     if (retiring() || run->stop.token().isCancellationRequested()) {
         settle(run, HistoryOutcome::Cancelled, {});
         return;
@@ -279,10 +287,13 @@ Task SessionService::cancel(QString runId)
             if (turn.runId == runId && turn.question) return cancelQuestion(*turn.question);
     }
     if (!run || run->finishing || retiring()) return invalid(tr("此运行已经结束。"));
+    if (run->workflow) return cancel(run->workflow->request.identity);
+    run->userCancelled = true;
     if (!run->stop.requestCancel()) return pr::completedTask();
     pr::Promise<void> done;
-    onDisk([done, runId](HistoryLane::Storage& db) {
-        if (!db->requestCancel(runId)) throw std::runtime_error("Run is no longer cancellable");
+    onDisk([done, runId, team = run->team](HistoryLane::Storage& db) {
+        if (!(team ? db->requestTeamTextStop(*team, HistoryTeamStop::Cancelled) : db->requestCancel(runId)))
+            throw std::runtime_error("Run is no longer cancellable");
         return [done] { done.resolve(); };
     }, [done](const QString& reason) {
         done.reject(pr::makeError(pr::ErrorCode::ConfigIo, reason.toStdString()));

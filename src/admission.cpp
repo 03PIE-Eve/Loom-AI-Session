@@ -40,6 +40,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
     CompactionInput context;
     std::optional<HistorySummary> expected;
     std::optional<HistorySummaryUpdate> update;
+    std::optional<TeamTextDefinition> team;
 
     Admission(SessionService& owner, const SubmitIntent& intent)
         : owner(owner), submission{intent.sessionId, intent.submissionId, intent.text,
@@ -56,10 +57,12 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             submission.presetId = intent.presetId;
             run->agent->preset = intent.presetId;
             if (intent.presetId == "skill-routing") run->agent->choices = routeDirectory(owner.presets());
+            if (intent.presetId == teamTextPreset) team = owner.teamDefinition();
         }
         if (intent.sessionId.isEmpty())
             submission.workspaceId = intent.workspaceId.isEmpty() && owner.snapshot_.selectedId.isEmpty()
                 ? owner.snapshot_.selectedWorkspaceId : intent.workspaceId;
+        else if (team) submission.workspaceId = owner.snapshot_.selectedWorkspaceId;
         if (intent.search) {
             submission.presetId = workspaceSearchPreset;
             run->agent->preset = workspaceSearchPreset;
@@ -147,6 +150,16 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
         owner.onDisk([self = shared_from_this(), automatic](HistoryLane::Storage& db) -> HistoryLane::Delivered {
             if (!db) throw std::runtime_error("History is not open");
             auto& input = self->submission;
+            if (input.presetId == teamTextPreset) {
+                if (!self->team || self->context.cancel.isCancellationRequested())
+                    throw std::runtime_error("Review team retired");
+                TeamTextIdentity identity;
+                self->run->admission = db->submitTeamText(input.conversationId, input.requestKey, input.prompt,
+                    self->team->summarySkillToken, input.provider, input.model, input.endpoint, &identity, input.workspaceId);
+                self->run->team = identity;
+                self->request.messages.append({"user", input.prompt});
+                return self->accepted(*db);
+            }
             if (!input.conversationId.isEmpty()) {
                 const auto row = db->conversation(input.conversationId);
                 if (!row || row->archived) throw std::runtime_error("Select an active conversation");
@@ -161,7 +174,8 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
                         throw std::runtime_error("The search workspace changed");
                     return self->commit(*db);
                 }
-                if (input.presetId == "skill-routing" || isSkillPreset(input.presetId)) return self->commit(*db);
+                if (input.presetId == "skill-routing" || input.presetId == "delegated-review" ||
+                    isSkillPreset(input.presetId)) return self->commit(*db);
                 const auto eligible = self->history(*db);
                 if (automatic && eligible && self->context.turns.size() - self->context.covered >= 2)
                     return [self] { self->prepare(); };
@@ -183,6 +197,7 @@ struct SessionService::Admission final : std::enable_shared_from_this<Admission>
             if (turn.status == "running" || turn.status == "cancelling")
                 throw std::runtime_error("请先等待当前回答完成。");
             if (turn.status != "completed" || (turn.mode != "direct" && turn.mode != "agent")) continue;
+            if (turn.presetId == teamTextPreset || turn.presetId == "workflow-template") continue;
             if (turn.endpoint != submission.endpoint || turn.provider != submission.provider)
                 throw std::runtime_error("模型端点已更改，请新建会话，原历史不会发送到新端点。");
             context.turns.append({turn.runId, turn.prompt, turn.text});

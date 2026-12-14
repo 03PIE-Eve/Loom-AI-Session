@@ -39,6 +39,8 @@ void SessionService::enhancedChanged()
         if (admission_ && admittingAgent_) admission_->requestCancel();
         for (const auto& run : runs_) if (run->agent) run->stop.requestCancel();
     }
+    workflow(workflows_);
+    refreshPresets();
     publish();
 }
 
@@ -187,6 +189,11 @@ void SessionService::update(const std::shared_ptr<Run>& run, PublicUpdate event)
     }
     if (event.id.isEmpty() || event.id.startsWith("session.decision/") || event.kind.startsWith("decision_")) return;
     const auto& scope = *run->agent;
+    if (event.kind == "delegation_started" || event.kind == "delegation_completed") {
+        const auto expected = event.kind == "delegation_started" ? "delegation.started" : "delegation.completed";
+        if (scope.preset != "delegated-review" || event.id != expected ||
+            event.text != delegatedReviewChildId(run->admission.runId)) return;
+    }
     if (event.kind == "plan_step") {
         if (scope.preset != "plan" || !scope.featureFinal) return;
         const auto lines = scope.featureFinal->split('\n');

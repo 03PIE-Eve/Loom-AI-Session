@@ -55,6 +55,20 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!routing.hasValue()) return pr::failedTask(routing.error());
         auto questions = context.provide<UserQuestionModelPort>({userQuestionModelKey}, session);
         if (!questions.hasValue()) return pr::failedTask(questions.error());
+        auto details = context.provide<SessionDetailsPort>({sessionDetailsKey}, session);
+        if (!details.hasValue()) return pr::failedTask(details.error());
+        auto workflow = context.provide<WorkflowSessionPort>({workflowSessionKey}, session);
+        if (!workflow.hasValue()) return pr::failedTask(workflow.error());
+        auto stages = context.provide<WorkflowStageModelPort>({workflowStageModelKey}, session);
+        if (!stages.hasValue()) return pr::failedTask(stages.error());
+        auto review = context.provide<DelegatedReviewPort>({delegatedReviewKey}, session);
+        if (!review.hasValue()) return pr::failedTask(review.error());
+        auto roles = context.provide<TeamTextModelPort>({teamTextModelKey}, session);
+        if (!roles.hasValue()) return pr::failedTask(roles.error());
+        const auto team = bindOptional<TeamTextPort>(context, teamTextKey, session, &SessionService::team);
+        if (!team.hasValue()) return pr::failedTask(team.error());
+        const auto templates = bindOptional<WorkflowTemplatePort>(context, workflowTemplateKey, session, &SessionService::workflow);
+        if (!templates.hasValue()) return pr::failedTask(templates.error());
         const auto question = bindOptional<UserQuestionPort>(context, userQuestionKey, session, &SessionService::questions);
         if (!question.hasValue()) return pr::failedTask(question.error());
         const auto lookup = [session](const QString& id) { return session->searchScope(id); };
@@ -95,6 +109,9 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<ModelPort>({modelKey}), pr::ServiceOutput::of<MaterialSourcePort>({materialSourceKey}),
         pr::ServiceOutput::of<PlanningPort>({planningKey}), pr::ServiceOutput::of<SkillModelPort>({skillModelKey}),
         pr::ServiceOutput::of<SkillRoutingPort>({skillRoutingKey}), pr::ServiceOutput::of<UserQuestionModelPort>({userQuestionModelKey}),
+        pr::ServiceOutput::of<SessionDetailsPort>({sessionDetailsKey}), pr::ServiceOutput::of<WorkflowSessionPort>({workflowSessionKey}),
+        pr::ServiceOutput::of<WorkflowStageModelPort>({workflowStageModelKey}), pr::ServiceOutput::of<DelegatedReviewPort>({delegatedReviewKey}),
+        pr::ServiceOutput::of<TeamTextModelPort>({teamTextModelKey}),
         pr::ServiceOutput::of<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceQueryAuthorizationPort>({workspaceQueryAuthorizationKey}),
         pr::ServiceOutput::of<WorkspaceReadAuthorizationPort>({workspaceReadAuthorizationKey})});
