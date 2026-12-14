@@ -107,6 +107,19 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
             turn.outputTokens = usage.value("outputTokens").toVariant().toLongLong();
         } else if (!event.updateId.isEmpty()) turn.events.append({event.updateId, event.kind, event.text, event.planStepChecked});
     }
+    // References are committed with the terminal event. Publish only names,
+    // immutable identities and digests, never the bytes of a saved attachment.
+    for (const auto& record : turns) {
+        if (record.materials.isEmpty()) continue;
+        const auto& turn = state.turns.at(positions.value(record.runId));
+        for (const auto& material : record.materials) {
+            if (!material.allowModelSend || material.approvedEndpoint != record.endpoint ||
+                material.materialId.isEmpty() || material.name.isEmpty() || material.sha256.size() != 64 ||
+                material.content.size() > 4 * 1024 * 1024) continue;
+            state.materialReferences.append({state.details.historyId, selection, record.runId,
+                material.materialId, material.name, material.sha256, turn.references.contains(material.materialId)});
+        }
+    }
     return state;
 }
 

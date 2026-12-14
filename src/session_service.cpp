@@ -33,6 +33,7 @@ SessionService::SessionService(pr::ServiceRef<GatewayPort> gateway, HistoryLocat
     // The runtime can revoke a lease before our cleanup runs. Signal the worker
     // at revocation, even when retirement is waiting for that very invocation.
     connect(&retirementCheck_, &QTimer::timeout, this, [this] {
+        if (admission_ && directoryLifetime_.isCancellationRequested()) admission_->requestCancel();
         if (retiring()) stop();
     });
     connect(&presetCheck_, &QTimer::timeout, this, &SessionService::refreshPresets);
@@ -75,6 +76,7 @@ Task SessionService::stop()
         flushCompactionRevocations();
         invalidateSearch();
         readLifetime_.requestCancel();
+        previewLifetime_.requestCancel();
         reviewLifetime_.requestCancel();
         retryAgentLifetime_.requestCancel();
         revokeReadGrant();
@@ -122,6 +124,7 @@ Task SessionService::openDirectory(QString directory, bool initial)
     if (!initial && location_.choiceFile.isEmpty()) return invalid(tr("当前实例已指定历史目录。"));
     pr::Promise<void> done;
     switching_ = true;
+    cancelMaterialPreviews();
     invalidateSearch();
     revokeReadGrant();
     if (!initial) {
@@ -188,6 +191,9 @@ void SessionService::publish()
 
 void SessionService::replace(ViewState state)
 {
+    if (historyId_ != state.details.historyId || snapshot_.selectedId != state.selectedId ||
+        snapshot_.selectedWorkspaceId != state.selectedWorkspaceId || archived_ != state.archived)
+        cancelMaterialPreviews();
     if (historyId_ != state.details.historyId) loadCompactionPolicy(state.details.historyId);
     if (snapshot_.selectedId != state.selectedId || snapshot_.selectedWorkspaceId != state.selectedWorkspaceId ||
         state.archived != archived_ || (readGrant_ && !state.readArtifacts.contains(readGrant_->reference.key.runId)))
@@ -214,6 +220,7 @@ void SessionService::replace(ViewState state)
         }
     }
     goal_ = state.goal;
+    materialReferences_ = std::move(state.materialReferences);
     snapshot_ = std::move(state);
     refreshRetries();
     publish();
@@ -231,6 +238,11 @@ Task SessionService::command(SessionCommand command)
     if (retiring() || switching_) return invalid(tr("会话服务不可用。"));
     if (admission_ && command.action != SessionAction::Search) return invalid(tr("正在准备本轮上下文。"));
     if (command.action == SessionAction::OpenHistory) return openDirectory(command.value, false);
+    if (command.action == SessionAction::Select || command.action == SessionAction::Archive ||
+        command.action == SessionAction::Restore || command.action == SessionAction::Move ||
+        command.action == SessionAction::Branch || command.action == SessionAction::CreateWorkspace ||
+        command.action == SessionAction::RemoveWorkspace || command.action == SessionAction::SetWorkspaceRoot)
+        cancelMaterialPreviews();
     if (command.action == SessionAction::Select || command.action == SessionAction::Archive ||
         command.action == SessionAction::Move || command.action == SessionAction::Branch ||
         command.action == SessionAction::SetWorkspaceRoot || command.action == SessionAction::RemoveWorkspace)
