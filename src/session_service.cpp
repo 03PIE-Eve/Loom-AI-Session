@@ -81,6 +81,7 @@ Task SessionService::stop()
         details_.observers.clear();
         teamProgress_.select({});
         workflowView_.observers.clear();
+        questionHistory_.observers.clear();
         goalView_.observers.clear();
         titlePermission_.requestCancel();
         flushCompactionRevocations();
@@ -261,6 +262,7 @@ void SessionService::replace(ViewState state)
         teamProgress_.select(std::move(selected));
         teamProgress_.project(state.details);
         details_.publish(std::move(state.details));
+        questionHistory_.publish(std::move(state.questionHistory));
         workflowView_.publish(std::move(state.workflows));
         publishGoal();
     }

@@ -106,6 +106,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!scoped.hasValue()) return pr::failedTask(scoped.error());
         auto workflow = context.provide<WorkflowSessionPort>({workflowSessionKey}, session);
         if (!workflow.hasValue()) return pr::failedTask(workflow.error());
+        auto questionHistory = context.provide<QuestionHistorySessionPort>({questionHistorySessionKey}, session);
+        if (!questionHistory.hasValue()) return pr::failedTask(questionHistory.error());
         auto stages = context.provide<WorkflowStageModelPort>({workflowStageModelKey}, session);
         if (!stages.hasValue()) return pr::failedTask(stages.error());
         auto review = context.provide<DelegatedReviewPort>({delegatedReviewKey}, session);
@@ -179,6 +181,7 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         pr::ServiceOutput::of<PlanningPort>({planningKey}), pr::ServiceOutput::of<SkillModelPort>({skillModelKey}),
         pr::ServiceOutput::of<SkillRoutingPort>({skillRoutingKey}), pr::ServiceOutput::of<UserQuestionModelPort>({userQuestionModelKey}),
         pr::ServiceOutput::of<SessionDetailsPort>({sessionDetailsKey}), pr::ServiceOutput::of<WorkflowSessionPort>({workflowSessionKey}),
+        pr::ServiceOutput::of<QuestionHistorySessionPort>({questionHistorySessionKey}),
         pr::ServiceOutput::of<HistorySearchSessionPort>({historySearchSessionKey}),
         pr::ServiceOutput::of<RetrySessionPort>({retrySessionKey}),
         pr::ServiceOutput::of<AutoCompactionSessionPort>({autoCompactionSessionKey}),

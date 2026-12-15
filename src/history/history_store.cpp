@@ -2765,7 +2765,10 @@ bool interruptStoredTeamRun(sqlite3* db, const StoredTeamRun& saved, TeamRoles r
     const auto stop = saved.stop.value_or(HistoryTeamStop::Interrupted);
     for (std::size_t i = 0; i < teamRoles.size(); ++i) {
         auto& role = roles[i];
-        if (settledTeamRole(role)) continue;
+        // A retiring provider can acknowledge worker cancellation before
+        // Session records the parent stop. The first explicit reason wins.
+        const bool retired = saved.stop == HistoryTeamStop::Interrupted && role.status == "cancelled";
+        if (settledTeamRole(role) && !retired) continue;
         const auto previous = role.status;
         role.status = teamStopStatus(stop);
         if (!saveTeamRole(db, saved.identity.owner.runId, teamRoles[i], previous, role)) return false;
