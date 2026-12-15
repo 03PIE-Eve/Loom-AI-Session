@@ -39,6 +39,7 @@ void SessionService::Channel<State>::publish(State next)
 
 template struct SessionService::Channel<SessionDetailsSnapshot>;
 template struct SessionService::Channel<WorkflowSessionSnapshot>;
+template struct SessionService::Channel<QuestionHistorySnapshot>;
 template struct SessionService::Channel<GoalSessionSnapshot>;
 
 std::unique_ptr<SessionSubscription> SessionService::watch(std::function<void(const SessionDetailsSnapshot&)> callback)
@@ -49,6 +50,11 @@ std::unique_ptr<SessionSubscription> SessionService::watch(std::function<void(co
 std::unique_ptr<SessionSubscription> SessionService::watch(std::function<void(const WorkflowSessionSnapshot&)> callback)
 {
     return retiring() ? nullptr : workflowView_.subscribe(std::move(callback));
+}
+
+std::unique_ptr<SessionSubscription> SessionService::watch(std::function<void(const QuestionHistorySnapshot&)> callback)
+{
+    return retiring() ? nullptr : questionHistory_.subscribe(std::move(callback));
 }
 
 Task SessionService::diagnostics(QString id, std::shared_ptr<SessionDiagnostic> output)

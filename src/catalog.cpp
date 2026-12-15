@@ -8,6 +8,20 @@
 namespace loom_ai {
 using namespace ports;
 
+namespace {
+std::optional<QuestionHistoryStatus> historyStatus(HistoryUserQuestionState state, bool submitted)
+{
+    if (submitted) return QuestionHistoryStatus::Answered;
+    switch (state) {
+    case HistoryUserQuestionState::Cancelled: return QuestionHistoryStatus::Cancelled;
+    case HistoryUserQuestionState::Interrupted: return QuestionHistoryStatus::Interrupted;
+    case HistoryUserQuestionState::Failed: return QuestionHistoryStatus::Failed;
+    case HistoryUserQuestionState::Expired: return QuestionHistoryStatus::Expired;
+    default: return {};
+    }
+}
+} // namespace
+
 SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) const
 {
     ViewState state;
@@ -88,11 +102,21 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         for (const auto& item : store.workflows(selection, owner->archived, owner->workspaceId)) {
             if (!item.revoked) state.workflows.workflows.append(item.snapshot);
         }
-        const auto record = store.userQuestion(selection, owner->archived, owner->workspaceId);
-        if (record && !record->exchanges.isEmpty() && positions.contains(record->scope.runId) &&
-            (record->state == HistoryUserQuestionState::Pending || record->state == HistoryUserQuestionState::Answered)) {
-            state.turns[positions.value(record->scope.runId)].question = record->exchanges.last().batch;
-            state.busy = true;
+        auto& history = state.questionHistory;
+        history = {info.historyId, selection, owner->workspaceId, owner->archived, {}};
+        const auto records = store.userQuestions(selection, owner->archived, owner->workspaceId);
+        for (const auto& record : records) {
+            if (record.exchanges.isEmpty() || !positions.contains(record.scope.runId)) continue;
+            // Only the newest validated record can own the live prompt.
+            if (&record == &records.first() && (record.state == HistoryUserQuestionState::Pending ||
+                                                record.state == HistoryUserQuestionState::Answered)) {
+                state.turns[positions.value(record.scope.runId)].question = record.exchanges.last().batch;
+                state.busy = true;
+            }
+            for (auto it = record.exchanges.crbegin(); it != record.exchanges.crend(); ++it) {
+                const auto status = historyStatus(record.state, it->submission.has_value());
+                if (status) history.items.append({it->batch, it->submission, *status});
+            }
         }
     }
     if (!state.busy && !state.archived)

@@ -180,6 +180,13 @@ void verify()
     wait(session().value().invoke([&](SessionPort& port) { return port.command({SessionAction::Select, id}); }));
     require(view.turns.last().question && userQuestionDigest(*view.turns.last().question) == userQuestionDigest(batch) &&
             !questions->resumes, "Cold start lost or replayed pending question");
+    QuestionHistorySnapshot history;
+    std::unique_ptr<SessionSubscription> historyWatch;
+    auto past = kernel.services().find<QuestionHistorySessionPort>({questionHistorySessionKey}).value();
+    require(past.withService([&](QuestionHistorySessionPort& port) {
+        historyWatch = port.watch([&](const QuestionHistorySnapshot& next) { history = next; });
+    }).hasValue() && historyWatch && history.sessionId == id && history.historyId == batch.scope.historyId &&
+            history.items.isEmpty(), "Pending question appeared in read-only history");
     UserQuestionSubmission reply{userQuestionDigest(batch), {{"color", {}, "blue", false}}};
     auto respond = [&] {
         return session().value().invoke([&](SessionPort& port) { return port.respond(batch, reply, route); });
@@ -204,9 +211,20 @@ void verify()
     questions->done.resolve();
     until([&] { return !view.busy; }, "Answer not persisted");
     require(view.turns.last().answer == "Blue" && view.turns.last().inputTokens == 22, "Continuation usage omitted");
+    require(history.items.size() == 1 && history.items.first().status == QuestionHistoryStatus::Answered &&
+            history.items.first().submission && userQuestionSubmissionDigest(history.items.first().batch, *history.items.first().submission)
+                == userQuestionSubmissionDigest(batch, reply), "Submitted question not projected");
     batch = pose(2);
     wait(session().value().invoke([&](SessionPort& port) { return port.cancel(batch.scope.runId); }));
     require(questions->cancels == 1 && !view.busy && view.turns.last().cancelled, "Question cancellation missing");
+    require(history.items.size() == 2 && history.items.first().status == QuestionHistoryStatus::Cancelled &&
+            !history.items.first().submission && history.items.last().status == QuestionHistoryStatus::Answered,
+            "Earlier answer lost or cancellation synthesized a submission");
+    wait(session().value().invoke([](SessionPort& port) { return port.command({SessionAction::Select, {}}); }));
+    require(history.sessionId.isEmpty() && history.items.isEmpty(), "Questions crossed conversation boundaries");
+    historyWatch.reset();
+    wait(session().value().invoke([&](SessionPort& port) { return port.command({SessionAction::Select, id}); }));
+    require(history.items.isEmpty() && questions->resumes == 1, "Disposed observer notified or history replayed");
 
     observer.reset();
     wait(instance.stop());

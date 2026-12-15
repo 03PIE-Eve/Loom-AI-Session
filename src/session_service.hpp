@@ -19,6 +19,7 @@
 #include <loom_ai/history_search_session.hpp>
 #include <loom_ai/read_artifact_session.hpp>
 #include <loom_ai/workflow_session.hpp>
+#include <loom_ai/question_history_session.hpp>
 #include <loom_ai/title_session.hpp>
 #include <loom_ai/workflow_material.hpp>
 #include <loom_ai/action_receipts.hpp>
@@ -41,6 +42,7 @@ class SessionService final : public QObject, public ports::SessionPort, public p
                              public ports::ModelPort, public ports::MaterialSourcePort, public ports::PlanningPort,
                              public ports::SkillModelPort, public ports::SkillRoutingPort, public ports::UserQuestionModelPort,
                              public ports::SessionDetailsPort, public ports::WorkflowSessionPort, public ports::WorkflowStageModelPort,
+                             public ports::QuestionHistorySessionPort,
                              public ports::DelegatedReviewPort, public ports::TeamTextModelPort, public ports::TitleSessionPort,
                              public ports::GoalSessionPort, public ports::GoalModelPort, public ports::GoalControlModelPort,
                              public ports::GoalWorkspaceSearchModelPort, public ports::WorkflowMaterialPort,
@@ -147,6 +149,7 @@ public:
     }
     std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::SessionDetailsSnapshot&)>) override;
     std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::WorkflowSessionSnapshot&)>) override;
+    std::unique_ptr<ports::SessionSubscription> watch(std::function<void(const ports::QuestionHistorySnapshot&)>) override;
     ports::Task diagnostics(QString, std::shared_ptr<ports::SessionDiagnostic>) override;
     ports::Task historyImage(QString, QString, std::shared_ptr<ports::SessionImage>) override;
     ports::Task review(QString, QString, plugin_runtime::CancellationToken, ports::Delta,
@@ -191,6 +194,7 @@ private:
         ports::SessionDetailsSnapshot details;
         std::optional<HistoryTeamBoardRun> liveTeam;
         ports::WorkflowSessionSnapshot workflows;
+        ports::QuestionHistorySnapshot questionHistory;
         std::optional<HistoryGoal> goal;
         std::optional<HistoryPlanReview> review;
     };
@@ -425,6 +429,7 @@ private:
     Binding<ports::ActionReceiptPort> receipts_;
     Channel<ports::SessionDetailsSnapshot> details_;
     Channel<ports::WorkflowSessionSnapshot> workflowView_;
+    Channel<ports::QuestionHistorySnapshot> questionHistory_;
     Channel<ports::GoalSessionSnapshot> goalView_;
     std::optional<HistoryGoal> goal_;
     std::tuple<Binding<ports::GoalRoundPort>, Binding<ports::GoalControlRoundPort>,

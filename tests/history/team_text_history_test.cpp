@@ -243,7 +243,7 @@ void checkDurableStops(const QString& directory)
 {
     const auto cancelled = QStringLiteral("已取消。");
     const auto interrupted = QStringLiteral("已中断。");
-    Approved beforeAgent, retired;
+    Approved beforeAgent, retired, partialRetirement;
     {
         HistoryStore store(directory);
         const auto partial = submit(store, {}, "explicit-stop-after-summary");
@@ -297,6 +297,19 @@ void checkDurableStops(const QString& directory)
         CHECK(movedTurns.size() == 1 && movedTurns.first().status == "cancelled" &&
               movedTurns.first().text == report(QStringLiteral("模型拒绝了本次请求。"), cancelled));
 
+        // The retiring worker can report cancellation before the provider
+        // withdrawal is recorded. Only the parent knows why it stopped.
+        partialRetirement = submit(store, {}, "retirement-after-summary");
+        const auto stopped = child(partialRetirement.identity, Role::Reviewer);
+        const auto done = child(partialRetirement.identity, Role::Summarizer);
+        CHECK(store.claimTeamTextRole(done) && store.claimTeamTextRole(stopped));
+        CHECK(store.settleTeamTextRole({done, Status::Completed, Error::None, summaryText}, usage));
+        CHECK(store.settleTeamTextRole({stopped, Status::Cancelled, Error::None, {}}, {}));
+        CHECK(store.requestTeamTextStop(partialRetirement.identity, HistoryTeamStop::Interrupted));
+        CHECK(store.requestTeamTextStop(partialRetirement.identity, HistoryTeamStop::Cancelled));
+        CHECK(store.interruptTeamText(partialRetirement.identity));
+        CHECK(store.turns(partialRetirement.admission.conversationId).first().text == report(interrupted, summaryText));
+
         beforeAgent = submit(store, {}, "explicit-stop-before-agent");
         CHECK(store.requestTeamTextStop(beforeAgent.identity, HistoryTeamStop::Cancelled));
         CHECK(!store.claimTeamTextRole(child(beforeAgent.identity, Role::Reviewer)));
@@ -307,6 +320,7 @@ void checkDurableStops(const QString& directory)
 
         retired = submit(store, {}, "retirement-first-stop");
         CHECK(store.claimTeamTextRole(child(retired.identity, Role::Reviewer)));
+        CHECK(store.settleTeamTextRole({child(retired.identity, Role::Reviewer), Status::Cancelled, Error::None, {}}, {}));
         CHECK(store.requestTeamTextStop(retired.identity, HistoryTeamStop::Interrupted));
         CHECK(store.requestTeamTextStop(retired.identity, HistoryTeamStop::Cancelled));
         CHECK(store.turns(retired.admission.conversationId).first().status == "cancelling");
@@ -317,6 +331,9 @@ void checkDurableStops(const QString& directory)
         CHECK(cancelledTurns.size() == 1 && cancelledTurns.first().status == "cancelled" &&
               cancelledTurns.first().text == report(cancelled, cancelled));
         const auto retiredTurns = store.turns(retired.admission.conversationId);
+        const auto partial = store.turns(partialRetirement.admission.conversationId);
+        CHECK(partial.size() == 1 && partial.first().status == "completed" && partial.first().text == report(interrupted, summaryText));
+        CHECK(store.statistics(partialRetirement.admission.conversationId).usage.totalTokens == 18);
         CHECK(retiredTurns.size() == 1 && retiredTurns.first().status == "interrupted" &&
               retiredTurns.first().text == report(interrupted, interrupted));
         CHECK(store.statistics(beforeAgent.admission.conversationId).usage.completedCalls == 0 &&
