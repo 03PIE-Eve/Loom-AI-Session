@@ -6,11 +6,11 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 ## 安装与存储
 
-配合工作台契约 7、Loom AI LLM 和 Loom AI UI 使用。默认在应用本地数据目录的 `loom-ai-session/<工作区摘要>/history` 下保存历史。可用绝对路径配置 `historyDir` 固定目录。未固定时，用户可在会话空闲时通过 UI 切换到其他历史目录。首次提交会在同一事务创建会话及运行。重新打开只读取已保存的信息，不自动发起模型请求。
+配合工作台契约 8、Loom AI LLM 和 Loom AI UI 使用。默认在应用本地数据目录的 `loom-ai-session/<工作区摘要>/history` 下保存历史。可用绝对路径配置 `historyDir` 固定目录。未固定时，用户可在会话空闲时通过 UI 切换到其他历史目录。首次提交会在同一事务创建会话及运行。重新打开只读取已保存的信息，不自动发起模型请求。
 
 普通停用保留历史，完全卸载才删除本插件登记且能确认归属的会话数据库及附属文件。模型配置和凭据由网关插件管理。
 
-从 0.10.1 起，构建时需要提供 `plugin_runtime/module/qt_local_data_files.hpp` 的工作台 SDK。目录固定、文件句柄核验与释放由该头文件提供，会话库标识、登记位置和删除顺序仍由 Session 核对。运行时继续使用工作台契约 7。
+从 0.10.1 起，构建时需要提供 `plugin_runtime/module/qt_local_data_files.hpp` 的工作台 SDK。目录固定、文件句柄核验与释放由该头文件提供，会话库标识、登记位置和删除顺序仍由 Session 核对。
 
 ## 可选功能
 
@@ -38,7 +38,7 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 ## 构建
 
-在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Loom SDK 0.4.0、Qt 5.15.2 和 LoomAiContracts 2.10.0 或更高的兼容版本。项目无需检出其他插件的私有源码。
+在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.1.0（PluginRuntime 0.5.0）、Qt 5.15.2 和 LoomAiContracts 3.0.0。项目无需检出其他插件的私有源码。
 
 ```powershell
 cmake --preset msvc-release
