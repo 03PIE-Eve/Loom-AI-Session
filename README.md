@@ -40,7 +40,7 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 ## 构建
 
-在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.1.0（PluginRuntime 0.5.0）、Qt 5.15.2 和 LoomAiContracts 3.1.0。项目无需检出其他插件的私有源码。
+在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.1.0（PluginRuntime 0.5.0）、Qt 5.15.2 和 LoomAiContracts 3.1.0。当前源码需要与 UI 配套构建的 SDK 安装目录，其中应包含 `include/plugin_runtime/composition.hpp`。已发布的 2.1.0 SDK 压缩包尚未提供该头文件。
 
 ```powershell
 cmake --preset msvc-release

@@ -1,42 +1,28 @@
+/** @file activation.cpp
+ * @brief 将会话服务、持久化资源和各自可撤销的增强绑定到当前网关代次。
+ */
 #include "session_service.hpp"
 #include "reminders.hpp"
 #include "schedules.hpp"
 #include "workspace_authorization.hpp"
+#include <plugin_runtime/composition.hpp>
 
 namespace loom_ai {
 namespace pr = plugin_runtime;
 using namespace ports;
 
-template<class Port, class Setter>
-static auto bindOptional(pr::Context owner, const char* key, std::shared_ptr<SessionService> session, Setter set)
-{
-    pr::Runtime watcher([session, set, key](pr::Context context) {
-        const auto found = context.consume<Port>({key});
-        if (!found.hasValue()) return pr::failedTask(found.error());
-        auto effect = context.effect([session, set, ref = found.value()](pr::EffectSetupContext setup) {
-            auto cleanup = setup.addCleanup([session, set] {
-                (session.get()->*set)(std::nullopt);
-                return pr::completedTask();
-            });
-            if (!cleanup.hasValue()) return pr::failedTask(cleanup.error());
-            (session.get()->*set)(ref);
-            return pr::completedTask();
-        }, key);
-        return effect.hasValue() ? effect.value().ready() : pr::failedTask(effect.error());
-    }, {pr::ServiceRequirement::of<Port>({key})});
-    return owner.inject(watcher);
-}
-
+/** @brief 网关就绪后启动会话，网关换代前等待旧历史库写入者退出。 */
 pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QString profile,
                                std::shared_ptr<RunDiagnostics> diagnostics)
 {
-    // A missing model leaves only the publisher waiting. Rebinding creates
-    // a new session generation after the previous SQLite writer has drained.
     pr::Runtime publisher([location = std::move(location), profile = std::move(profile),
                            diagnostics = std::move(diagnostics)](pr::Context context) {
         const auto gateway = context.consume<GatewayPort>({gatewayKey});
         if (!gateway.hasValue()) return pr::failedTask(gateway.error());
         auto session = std::make_shared<SessionService>(gateway.value(), location, profile, diagnostics);
+        const auto setter = [session](auto set) {
+            return [session, set](auto source) { (session.get()->*set)(std::move(source)); };
+        };
         auto effect = context.effect([session](pr::EffectSetupContext setup) {
             auto cleanup = setup.addCleanup([session] { return session->stop(); });
             if (!cleanup.hasValue()) return pr::failedTask(cleanup.error());
@@ -51,8 +37,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!previewsOfMaterials.hasValue()) return pr::failedTask(previewsOfMaterials.error());
         const auto reviewSession = context.provide<WorkspaceReviewSessionPort>({workspaceReviewSessionKey}, session);
         if (!reviewSession.hasValue()) return pr::failedTask(reviewSession.error());
-        const auto fileReviews = bindOptional<WorkspaceReviewPort>(context, workspaceReviewKey, session,
-                                                                   &SessionService::bindWorkspaceReviews);
+        const auto fileReviews = pr::observeService<WorkspaceReviewPort>(context, {workspaceReviewKey},
+            setter(&SessionService::bindWorkspaceReviews));
         if (!fileReviews.hasValue()) return pr::failedTask(fileReviews.error());
         auto skillUi = context.provide<WorkspaceSearchSkillSessionPort>({workspaceSearchSkillSessionKey}, session);
         if (!skillUi.hasValue()) return pr::failedTask(skillUi.error());
@@ -74,7 +60,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!planning.hasValue()) return pr::failedTask(planning.error());
         auto reviewUi = context.provide<PlanReviewSessionPort>({planReviewSessionKey}, session);
         if (!reviewUi.hasValue()) return pr::failedTask(reviewUi.error());
-        const auto reviewAgent = bindOptional<PlanReviewPort>(context, planReviewKey, session, &SessionService::bindPlanReviews);
+        const auto reviewAgent = pr::observeService<PlanReviewPort>(context, {planReviewKey},
+            setter(&SessionService::bindPlanReviews));
         if (!reviewAgent.hasValue()) return pr::failedTask(reviewAgent.error());
         auto skill = context.provide<SkillModelPort>({skillModelKey}, session);
         if (!skill.hasValue()) return pr::failedTask(skill.error());
@@ -96,13 +83,14 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!controlGoal.hasValue()) return pr::failedTask(controlGoal.error());
         auto searchGoal = context.provide<GoalWorkspaceSearchModelPort>({goalWorkspaceSearchModelKey}, session);
         if (!searchGoal.hasValue()) return pr::failedTask(searchGoal.error());
-        auto basic = bindOptional<GoalRoundPort>(context, goalRoundKey, session, &SessionService::bindGoals<GoalRoundPort>);
+        auto basic = pr::observeService<GoalRoundPort>(context, {goalRoundKey},
+            setter(&SessionService::bindGoals<GoalRoundPort>));
         if (!basic.hasValue()) return pr::failedTask(basic.error());
-        auto control = bindOptional<GoalControlRoundPort>(context, goalControlRoundKey, session,
-                                                        &SessionService::bindGoals<GoalControlRoundPort>);
+        auto control = pr::observeService<GoalControlRoundPort>(context, {goalControlRoundKey},
+            setter(&SessionService::bindGoals<GoalControlRoundPort>));
         if (!control.hasValue()) return pr::failedTask(control.error());
-        auto scoped = bindOptional<GoalWorkspaceSearchRoundPort>(context, goalWorkspaceSearchRoundKey, session,
-                                                               &SessionService::bindGoals<GoalWorkspaceSearchRoundPort>);
+        auto scoped = pr::observeService<GoalWorkspaceSearchRoundPort>(context, {goalWorkspaceSearchRoundKey},
+            setter(&SessionService::bindGoals<GoalWorkspaceSearchRoundPort>));
         if (!scoped.hasValue()) return pr::failedTask(scoped.error());
         auto workflow = context.provide<WorkflowSessionPort>({workflowSessionKey}, session);
         if (!workflow.hasValue()) return pr::failedTask(workflow.error());
@@ -116,17 +104,22 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!roles.hasValue()) return pr::failedTask(roles.error());
         auto materialFlow = context.provide<WorkflowMaterialPort>({workflowMaterialKey}, session);
         if (!materialFlow.hasValue()) return pr::failedTask(materialFlow.error());
-        const auto receipts = bindOptional<ActionReceiptPort>(context, actionReceiptsKey, session, &SessionService::receipts);
+        const auto receipts = pr::observeService<ActionReceiptPort>(context, {actionReceiptsKey},
+            setter(&SessionService::receipts));
         if (!receipts.hasValue()) return pr::failedTask(receipts.error());
         const auto schedules = attachSchedules(context, session);
         if (!schedules.hasValue()) return pr::failedTask(schedules.error());
-        const auto team = bindOptional<TeamTextPort>(context, teamTextKey, session, &SessionService::team);
+        const auto team = pr::observeService<TeamTextPort>(context, {teamTextKey},
+            setter(&SessionService::team));
         if (!team.hasValue()) return pr::failedTask(team.error());
-        const auto board = bindOptional<TeamTextBoardPort>(context, teamTextBoardKey, session, &SessionService::teamBoard);
+        const auto board = pr::observeService<TeamTextBoardPort>(context, {teamTextBoardKey},
+            setter(&SessionService::teamBoard));
         if (!board.hasValue()) return pr::failedTask(board.error());
-        const auto templates = bindOptional<WorkflowTemplatePort>(context, workflowTemplateKey, session, &SessionService::workflow);
+        const auto templates = pr::observeService<WorkflowTemplatePort>(context, {workflowTemplateKey},
+            setter(&SessionService::workflow));
         if (!templates.hasValue()) return pr::failedTask(templates.error());
-        const auto question = bindOptional<UserQuestionPort>(context, userQuestionKey, session, &SessionService::questions);
+        const auto question = pr::observeService<UserQuestionPort>(context, {userQuestionKey},
+            setter(&SessionService::questions));
         if (!question.hasValue()) return pr::failedTask(question.error());
         const auto lookup = [session](const QString& id) { return session->searchScope(id); };
         auto literal = context.provide<WorkspaceSearchAuthorizationPort>({workspaceSearchAuthorizationKey},
@@ -144,37 +137,43 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!retain.hasValue()) return pr::failedTask(retain.error());
         auto previews = context.provide<ReadArtifactSessionPort>({readArtifactSessionKey}, session);
         if (!previews.hasValue()) return pr::failedTask(previews.error());
-        const auto originals = bindOptional<WorkspaceReadArtifactPort>(context, workspaceReadArtifactKey,
-                    session, &SessionService::bindReadArtifacts);
+        const auto originals = pr::observeService<WorkspaceReadArtifactPort>(context, {workspaceReadArtifactKey},
+            setter(&SessionService::bindReadArtifacts));
         if (!originals.hasValue()) return pr::failedTask(originals.error());
-        const auto presets = bindOptional<AgentPresetPort>(context, agentPresetsKey, session, &SessionService::bindSearch<AgentPresetPort>);
+        const auto presets = pr::observeService<AgentPresetPort>(context, {agentPresetsKey},
+            setter(&SessionService::bindSearch<AgentPresetPort>));
         if (!presets.hasValue()) return pr::failedTask(presets.error());
-        const auto platform = bindOptional<RunToolsPort>(context, runToolsKey, session, &SessionService::bindPlatform);
+        const auto platform = pr::observeService<RunToolsPort>(context, {runToolsKey},
+            setter(&SessionService::bindPlatform));
         if (!platform.hasValue()) return pr::failedTask(platform.error());
-        const auto search = bindOptional<WorkspaceSearchToolPort>(context, workspaceSearchToolKey,
-                    session, &SessionService::bindSearch<WorkspaceSearchToolPort>);
+        const auto search = pr::observeService<WorkspaceSearchToolPort>(context, {workspaceSearchToolKey},
+            setter(&SessionService::bindSearch<WorkspaceSearchToolPort>));
         if (!search.hasValue()) return pr::failedTask(search.error());
-        const auto query = bindOptional<WorkspaceQueryToolPort>(context, workspaceQueryToolKey,
-                    session, &SessionService::bindSearch<WorkspaceQueryToolPort>);
+        const auto query = pr::observeService<WorkspaceQueryToolPort>(context, {workspaceQueryToolKey},
+            setter(&SessionService::bindSearch<WorkspaceQueryToolPort>));
         if (!query.hasValue()) return pr::failedTask(query.error());
-        const auto excerpt = bindOptional<WorkspaceReadToolPort>(context, workspaceReadToolKey,
-                    session, &SessionService::bindSearch<WorkspaceReadToolPort>);
+        const auto excerpt = pr::observeService<WorkspaceReadToolPort>(context, {workspaceReadToolKey},
+            setter(&SessionService::bindSearch<WorkspaceReadToolPort>));
         if (!excerpt.hasValue()) return pr::failedTask(excerpt.error());
-        const auto artifacts = bindOptional<WorkspaceSearchArtifactPort>(context, workspaceSearchArtifactKey,
-                    session, &SessionService::bindSearch<WorkspaceSearchArtifactPort>);
+        const auto artifacts = pr::observeService<WorkspaceSearchArtifactPort>(context, {workspaceSearchArtifactKey},
+            setter(&SessionService::bindSearch<WorkspaceSearchArtifactPort>));
         if (!artifacts.hasValue()) return pr::failedTask(artifacts.error());
         const auto reminders = attachReminders(context, session);
         if (!reminders.hasValue()) return pr::failedTask(reminders.error());
-        const auto agent = bindOptional<AgentPort>(context, agentKey, session, &SessionService::agent);
+        const auto agent = pr::observeService<AgentPort>(context, {agentKey},
+            setter(&SessionService::agent));
         if (!agent.hasValue()) return pr::failedTask(agent.error());
-        const auto harness = bindOptional<HarnessPort>(context, harnessKey, session, &SessionService::harness);
+        const auto harness = pr::observeService<HarnessPort>(context, {harnessKey},
+            setter(&SessionService::harness));
         if (!harness.hasValue()) return pr::failedTask(harness.error());
-        const auto strategy = bindOptional<CompactionPort>(context, compactionKey, session, &SessionService::strategy);
+        const auto strategy = pr::observeService<CompactionPort>(context, {compactionKey},
+            setter(&SessionService::strategy));
         if (!strategy.hasValue()) return pr::failedTask(strategy.error());
-        const auto measured = bindOptional<MeasuredCompactionPort>(context, measuredCompactionKey,
-                                                                    session, &SessionService::measuredStrategy);
+        const auto measured = pr::observeService<MeasuredCompactionPort>(context, {measuredCompactionKey},
+            setter(&SessionService::measuredStrategy));
         if (!measured.hasValue()) return pr::failedTask(measured.error());
-        const auto files = bindOptional<WorkspaceFilesPort>(context, workspaceFilesKey, session, &SessionService::files);
+        const auto files = pr::observeService<WorkspaceFilesPort>(context, {workspaceFilesKey},
+            setter(&SessionService::files));
         if (!files.hasValue()) return pr::failedTask(files.error());
         return effect.value().ready();
     }, {pr::ServiceRequirement::of<GatewayPort>({gatewayKey})},
