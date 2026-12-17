@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LoomAiSession VERSION 0.12.0 LANGUAGES C CXX)
+project(LoomAiSession VERSION 0.13.0 LANGUAGES C CXX)
 if(MSVC AND PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX)
     set(CMAKE_CL_SHOWINCLUDES_PREFIX "${PLUGIN_RUNTIME_MSVC_SHOWINCLUDES_PREFIX}")
 endif()
@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(PluginRuntime 0.5.0 EXACT CONFIG REQUIRED COMPONENTS QtPluginSdk Ui)
-find_package(LoomAiContracts 3.0.0 EXACT CONFIG REQUIRED)
+find_package(LoomAiContracts 3.1.0 EXACT CONFIG REQUIRED)
 find_package(Qt5 5.15.2 EXACT CONFIG REQUIRED COMPONENTS Core)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>" "$<$<COMPILE_LANGUAGE:CXX>:/permissive->")
 include(CTest)
@@ -21,7 +21,7 @@ target_link_libraries(loom_ai_session_storage PUBLIC loom_ai_history PluginRunti
 add_library(loom_ai_session_service STATIC src/catalog.cpp src/session_service.cpp src/activation.cpp src/enhancements.cpp
     src/history_search.cpp src/retries.cpp src/reminders.cpp src/read_artifacts.cpp src/plan_reviews.cpp src/references.cpp
     src/workflow_material.cpp src/schedules.cpp src/scheduled_dispatch.cpp src/workspace_reviews.cpp
-    src/admission.cpp src/agent_scope.cpp src/agent_execution.cpp src/agent_context.cpp src/workspace_search_admission.cpp src/workspace_search.cpp src/search_skill.cpp
+    src/admission.cpp src/agent_scope.cpp src/platform_scope.cpp src/agent_execution.cpp src/agent_context.cpp src/workspace_search_admission.cpp src/workspace_search.cpp src/search_skill.cpp
     src/presets.cpp src/skill_route.cpp src/questions.cpp src/details.cpp src/team.cpp src/team_progress.cpp src/workflows.cpp src/workflow_wire.cpp
     src/session_settings.cpp src/conversation_title.cpp src/goals.cpp src/goal_model.cpp src/goal_search.cpp
     src/run_diagnostics.cpp)
@@ -73,6 +73,10 @@ if(BUILD_TESTING)
     add_executable(loom_ai_agent_scope_test tests/agent_scope.cpp)
     target_link_libraries(loom_ai_agent_scope_test PRIVATE loom_ai_session_service)
     add_test(NAME session.agent_scope COMMAND loom_ai_agent_scope_test)
+    add_executable(loom_ai_platform_scope_test tests/platform_scope.cpp)
+    target_link_libraries(loom_ai_platform_scope_test PRIVATE loom_ai_session_service)
+    add_test(NAME session.platform_scope COMMAND loom_ai_platform_scope_test)
+    set_tests_properties(session.platform_scope PROPERTIES TIMEOUT 20)
     add_executable(loom_ai_agent_context_test tests/agent_context.cpp)
     target_link_libraries(loom_ai_agent_context_test PRIVATE loom_ai_session_service)
     add_test(NAME session.agent_context COMMAND loom_ai_agent_context_test)

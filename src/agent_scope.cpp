@@ -49,7 +49,9 @@ bool AgentScope::accepts(const ModelStep& step) const
 {
     if (calling || completed_ || step.cancel.isCancellationRequested() ||
         step.continuation.size() != prefix_.size() + calls_.size()) return false;
-    if (search) {
+    if (platform) {
+        if (search || !materials.isEmpty() || !tools.isEmpty() || !platform->accepts(step, followup())) return false;
+    } else if (search) {
         if (!tools.isEmpty() || !search->canBeginModelCall(step.tools, followup())) return false;
     } else if (!sameTools(tools, step.tools)) return false;
     for (int i = 0; i < prefix_.size(); ++i)
@@ -62,6 +64,10 @@ bool AgentScope::accepts(const ModelStep& step) const
         const auto reply = step.continuation.at(prefix_.size() + i).toObject();
         if (reply.size() != 3 || reply.value("role") != "tool" || reply.value("tool_call_id") != wire ||
             !reply.value("content").isString()) return false;
+        if (platform) {
+            if (!platform->verifies(call, reply.value("content").toString())) return false;
+            continue;
+        }
         if (search) {
             const auto name = call.value("function").toObject().value("name").toString();
             if (!search->verifyContinuation(name, wire, reply.value("content").toString())) return false;
@@ -109,9 +115,12 @@ bool AgentScope::record(const ModelStep& step, const ModelReply& reply, qint64 i
         const auto call = entry.toObject();
         const auto wire = call.value("id").toString();
         if (wire.trimmed().isEmpty() || !wire.isValidUtf16() || wire.contains(QChar::Null) || wires.contains(wire) ||
-            issued_.contains(wire) || (!search && (tools.isEmpty() || !material(materialId(call))))) return false;
+            issued_.contains(wire) || (!platform && !search && (tools.isEmpty() || !material(materialId(call))))) return false;
         wires.insert(wire);
     }
+    if (platform && (!platform->accepts(step, followup()) ||
+        (reply.toolCalls.isEmpty() && reply.text.trimmed().isEmpty()) ||
+        !platform->admit(reply.toolCalls, followup()))) return false;
     if (!meter(inputTokens, outputTokens)) return false;
     issued_.unite(wires);
     reads_.clear();

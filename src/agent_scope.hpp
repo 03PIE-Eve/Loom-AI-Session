@@ -1,5 +1,6 @@
 #pragma once
 #include "model_usage.hpp"
+#include "platform_scope.hpp"
 #include "workspace_search_admission.hpp"
 #include <loom_ai/gateway.hpp>
 #include <loom_ai/ports.hpp>
@@ -33,6 +34,7 @@ struct AgentScope {
     std::optional<QString> featureFinal;
     bool choiceMade = false, textConsumed = false;
     bool meter(qint64 inputTokens, qint64 outputTokens);
+    std::shared_ptr<PlatformScope> platform;
     std::shared_ptr<WorkspaceSearchAdmission> search;
     struct SearchSkill {
         ports::ToolDescription tool;

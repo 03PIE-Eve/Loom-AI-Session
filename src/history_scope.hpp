@@ -1,6 +1,7 @@
 #pragma once
 #include "history/history_store.hpp"
 #include <loom_ai/workspace_search_tool.hpp>
+#include <loom_ai/platform_tools.hpp>
 #include <loom_ai/workspace_search_skill.hpp>
 #include <algorithm>
 
@@ -12,7 +13,8 @@ inline QByteArray historyApprovalFor(const QString& id, const QVector<HistoryTur
 {
     if (std::none_of(turns.cbegin(), turns.cend(), [](const HistoryTurn& turn) {
             return turn.status == "completed" && (turn.image || !turn.materials.isEmpty() ||
-                turn.hasWorkspaceReadArtifact || turn.presetId == ports::workspaceSearchPreset ||
+                turn.hasWorkspaceReadArtifact || turn.presetId == ports::platformPreset ||
+                turn.presetId == ports::workspaceSearchPreset ||
                 ports::isWorkspaceSearchSkillPreset(turn.presetId));
         })) return {};
     QVector<ContextSummaryTurn> text;

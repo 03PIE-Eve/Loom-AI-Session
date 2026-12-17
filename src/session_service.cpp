@@ -407,6 +407,7 @@ Task SessionService::cancel(QString runId)
 void SessionService::settle(const std::shared_ptr<Run>& run, HistoryOutcome outcome, QString text, ModelUsage usage)
 {
     run->finishing = true;
+    if (run->agent && run->agent->platform) run->agent->platform->close();
     if (run->fileReview && outcome == HistoryOutcome::Completed) {
         run->fileReview->comparing = true;
         return endReview(run->fileReview, [this, run, outcome, text = std::move(text), usage]() mutable {
