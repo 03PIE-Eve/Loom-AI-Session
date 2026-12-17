@@ -26,6 +26,16 @@ void SessionService::harness(std::optional<pr::ServiceRef<HarnessPort>> port)
     enhancedChanged();
 }
 
+void SessionService::bindPlatform(Binding<RunToolsPort> value)
+{
+    platform_ = std::move(value);
+    if (!platform_) {
+        for (const auto& run : runs_)
+            if (run->agent && run->agent->platform) run->stop.requestCancel();
+    }
+    refreshPresets();
+}
+
 void SessionService::enhancedChanged()
 {
     refreshRetries(true);
@@ -72,7 +82,12 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
     if (run->reviewScope) return prepareReviewedPlan(run);
     if (!scope.preset.isEmpty() && !searchService<AgentPresetPort>())
         return settle(run, HistoryOutcome::Failed, tr("所选模式已停用。"));
-    if (!scope.materials.isEmpty()) {
+    if (scope.preset == platformPreset) {
+        if (!platform_ || !scope.materials.isEmpty() || scope.search || !scope.baseline.materialIds.isEmpty())
+            return settle(run, HistoryOutcome::Failed, tr("平台能力不可用或输入包含附件。"));
+        scope.platform = PlatformScope::open(*platform_, run->admission.runId, run->stop.token());
+        if (!scope.platform) return settle(run, HistoryOutcome::Failed, tr("本轮没有已准入的平台能力。"));
+    } else if (!scope.materials.isEmpty()) {
         scope.tools = materialTools();
         if (scope.tools.isEmpty()) return settle(run, HistoryOutcome::Failed, tr("材料读取工具已停用。"));
     }
@@ -84,7 +99,7 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
     const Update event = [this, run](const PublicUpdate& value) { update(run, value); };
     auto pending = !scope.preset.isEmpty()
         ? searchService<AgentPresetPort>()->invoke([this, run, input, answer, delta, event](AgentPresetPort& presets) {
-            if (!activeAgent(run)) return denied(tr("本次检索的授权已失效。"));
+            if (!activeAgent(run)) return denied(tr("本次运行的授权已失效。"));
             return presets.start({input, run->agent->preset}, delta, event, answer);
         })
         : agent_->invoke([this, run, input, answer, delta, event](AgentPort& agent) {
@@ -109,7 +124,7 @@ void SessionService::startAgent(const std::shared_ptr<Run>& run, GatewayRequest 
 Task SessionService::generate(ModelStep step, Delta delta, std::shared_ptr<ModelReply> output)
 {
     const auto run = runs_.value(step.runId);
-    if (!output || !activeAgent(run) || run->agent->measured)
+    if (!output || !activeAgent(run) || run->agent->measured || run->agent->platform)
         return denied(tr("模型输入与本次运行或已批准的工具结果不符。"));
     int available = 0;
     auto request = composeAgentStep(run, step, 0, available);

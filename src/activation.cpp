@@ -149,6 +149,8 @@ pr::Task<void> activateSession(pr::Context root, HistoryLocation location, QStri
         if (!originals.hasValue()) return pr::failedTask(originals.error());
         const auto presets = bindOptional<AgentPresetPort>(context, agentPresetsKey, session, &SessionService::bindSearch<AgentPresetPort>);
         if (!presets.hasValue()) return pr::failedTask(presets.error());
+        const auto platform = bindOptional<RunToolsPort>(context, runToolsKey, session, &SessionService::bindPlatform);
+        if (!platform.hasValue()) return pr::failedTask(platform.error());
         const auto search = bindOptional<WorkspaceSearchToolPort>(context, workspaceSearchToolKey,
                     session, &SessionService::bindSearch<WorkspaceSearchToolPort>);
         if (!search.hasValue()) return pr::failedTask(search.error());

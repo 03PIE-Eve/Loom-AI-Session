@@ -1,3 +1,4 @@
+#include <loom_ai/platform_tools.hpp>
 #include "session_service.hpp"
 #include "history_scope.hpp"
 #include "workspace_review_metadata.hpp"
@@ -67,7 +68,8 @@ SessionService::ViewState SessionService::Catalog::read(HistoryStore& store) con
         turn.cancelled = record.status == "cancelled" || record.status == "interrupted";
         if (record.status == "failed") turn.error = record.text.trimmed().isEmpty() ? tr("本轮执行失败。") : record.text;
         else turn.answer = record.text;
-        if (record.status == "interrupted") turn.error = tr("上次运行已中断。");
+        if (record.status == "interrupted") turn.error = record.presetId == ports::platformPreset
+            ? tr("平台操作已中断，请核实业务结果。系统不会自动重试。") : tr("上次运行已中断。");
         state.busy |= turn.running;
         positions.insert(turn.runId, state.turns.size());
         state.turns.append(turn);

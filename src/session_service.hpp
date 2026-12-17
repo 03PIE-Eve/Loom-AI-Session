@@ -161,6 +161,8 @@ public:
     ports::Task cancel(ports::WorkflowRunIdentity) override;
     ports::Task generate(ports::WorkflowStagePrompt, plugin_runtime::CancellationToken,
                          std::shared_ptr<QJsonObject>) override;
+    /** @brief 能力桥撤回只影响平台模式，普通检索和直接问答保持原样。 */
+    void bindPlatform(Binding<ports::RunToolsPort> value);
     template<class Port> void bindSearch(Binding<Port> value)
     {
         std::get<Binding<Port>>(searchServices_) = std::move(value);
@@ -406,6 +408,7 @@ private:
     bool admittingAgent_ = false;
     std::optional<plugin_runtime::ServiceRef<ports::AgentPort>> agent_;
     std::optional<plugin_runtime::ServiceRef<ports::HarnessPort>> harness_;
+    Binding<ports::RunToolsPort> platform_;
     std::tuple<Binding<ports::AgentPresetPort>, Binding<ports::WorkspaceSearchToolPort>,
                Binding<ports::WorkspaceQueryToolPort>, Binding<ports::WorkspaceReadToolPort>,
                Binding<ports::WorkspaceSearchArtifactPort>> searchServices_;

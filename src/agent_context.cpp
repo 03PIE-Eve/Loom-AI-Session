@@ -30,7 +30,7 @@ std::optional<GatewayRequest> SessionService::composeAgentStep(const std::shared
 {
     if (!activeAgent(run) || run->goal || run->admission.runId != step.runId) return {};
     auto& scope = *run->agent;
-    if (!scope.search && !scope.preset.isEmpty() && scope.preset != "analysis") return {};
+    if (!scope.search && !scope.platform && !scope.preset.isEmpty() && scope.preset != "analysis") return {};
     if (!scope.searchSkill && scope.search && scope.search->omitOptionalReadOffer() && step.tools.size() == 1 &&
         step.tools.first().name == workspaceReadToolName) step.tools.clear();
     if (!scope.accepts(step) || (!scope.tools.isEmpty() && !sameTools(scope.tools, materialTools()))) return {};
@@ -39,7 +39,7 @@ std::optional<GatewayRequest> SessionService::composeAgentStep(const std::shared
     if (omitted < 0 || omitted > pairs.omittable) return {};
     available = pairs.omittable;
     if (omitted) request.messages.remove(pairs.first, omitted * 2);
-    request.tools = scope.tools;
+    request.tools = scope.platform ? step.tools : scope.tools;
     if (scope.search && !searchTools(step, request, scope)) return {};
     request.continuation = step.continuation;
     request.cancel = step.cancel;
@@ -59,7 +59,7 @@ Task SessionService::measure(ModelStep step, int omitted, std::shared_ptr<AgentC
     // Only Gateway's deterministic vLLM tokenizer route supports the meter.
     // An error from an admitted tokenizer must never trigger an unmetered retry.
     if (QUrl(request->route.endpoint, QUrl::StrictMode).path(QUrl::FullyEncoded) != "/v1/chat/completions")
-        return pr::completedTask();
+        return scope.platform ? invalidContext() : pr::completedTask();
     scope.measured = true;
     scope.calling = true;
     auto budget = std::make_shared<std::optional<pr::Result<TokenBudget>>>();

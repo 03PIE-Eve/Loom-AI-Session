@@ -3,6 +3,7 @@
 #include "workspace_review_metadata.hpp"
 
 #include <loom_ai/delegated_review.hpp>
+#include <loom_ai/platform_tools.hpp>
 #include <loom_ai/workspace_search_skill.hpp>
 
 #include <QCryptographicHash>
@@ -2383,6 +2384,7 @@ HistoryAdmission HistoryStore::retry(const QString& taskId, const QString& reque
         AND t.preset NOT IN ('workflow-template','team-text'))sql");
     task.bind(1, taskId);
     require(task.next(), "Unknown task");
+    require(task.string(4) != ports::platformPreset, "Platform actions require a new submission and fresh approval");
     require(!ports::isWorkspaceSearchSkillPreset(task.string(4)), "Run the selected workspace search skill with a newly confirmed directory");
     const auto conversation = task.string(0);
     const auto storedImageSha256 = task.bytes(1);
