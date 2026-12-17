@@ -1,9 +1,13 @@
 {
   "formatVersion": 2,
+  "lifecycle": "restartOnly",
+  "stateTransfer": false,
   "kind": "service",
   "name": "Loom AI Session",
   "publisher": "03PIE-Eve",
-  "categories": ["Workspace"],
+  "categories": [
+    "Workspace"
+  ],
   "description": "Session catalog, conversation history, run admission and direct chat for Loom AI.",
   "repository": "https://github.com/03PIE-Eve/Loom-AI-Session",
   "updateSource": {
