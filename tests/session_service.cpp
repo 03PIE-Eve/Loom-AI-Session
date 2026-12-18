@@ -1,7 +1,11 @@
+/** @file session_service.cpp
+ * @brief 使用临时历史库和本地网关替身验证会话服务的订阅与恢复。
+ */
 #include "service_fixtures.hpp"
 
 namespace {
 using namespace fixtures;
+/** @brief 在同一会话中撤销和重新接入增强，核对在途轮次及历史边界。 */
 void verify()
 {
     QTemporaryDir temp;
@@ -561,6 +565,7 @@ void verify()
 }
 }
 
+/** @brief 启动 Qt 事件循环环境，失败时输出未满足的约束。 */
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
