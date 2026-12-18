@@ -1,5 +1,7 @@
 # Loom AI Session
 
+0.14.0 适用于 Loom 2.2.0（工作台契约 9）。请从 LLM 入口审阅同批的 UI 和 Session 配套包，换版后重启工作台。契约 8 的原生包无法混装。
+
 0.13.0 在「调用平台能力」模式下冻结本轮工具。计量与生成使用相同描述，模型的工具名称、调用编号和原始参数由 Session 登记。续写只接受 Harness 已完成回执所对应的获准投影。中断的已派发动作不自动重试，平台服务退出不影响直接问答。
 
 0.11.1 新增可选服务 `loom.ai.session.question-history`。仅投影当前历史库、会话和工作区内已核验的询问记录。切换会话时同步替换只读历史，用户继续或取消仍需通过原会话服务复核最新待答批次。团队任务退役时，未完成角色按首次停止原因区分服务中断与用户取消，保留已完成的结果。
@@ -8,7 +10,7 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 ## 安装与存储
 
-配合工作台契约 8、Loom AI LLM 和 Loom AI UI 使用。默认在应用本地数据目录的 `loom-ai-session/<工作区摘要>/history` 下保存历史。可用绝对路径配置 `historyDir` 固定目录。未固定时，用户可在会话空闲时通过 UI 切换到其他历史目录。首次提交会在同一事务创建会话及运行。重新打开只读取已保存的信息，不自动发起模型请求。
+配合工作台契约 9、Loom AI LLM 和 Loom AI UI 使用。默认在应用本地数据目录的 `loom-ai-session/<工作区摘要>/history` 下保存历史。可用绝对路径配置 `historyDir` 固定目录。未固定时，用户可在会话空闲时通过 UI 切换到其他历史目录。首次提交会在同一事务创建会话及运行。重新打开只读取已保存的信息，不自动发起模型请求。
 
 普通停用保留历史，完全卸载才删除本插件登记且能确认归属的会话数据库及附属文件。模型配置和凭据由网关插件管理。
 
@@ -40,7 +42,7 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 ## 构建
 
-在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.1.0（PluginRuntime 0.5.0）、Qt 5.15.2 和 LoomAiContracts 3.1.0。项目无需检出其他插件的私有源码。
+在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.2.0（PluginRuntime 1.0.0）、Qt 5.15.2 和 LoomAiContracts 3.2.0。可选服务使用 SDK 提供的 `plugin_runtime/composition.hpp`。独立测试使用本地替身，无需启动模型。
 
 ```powershell
 cmake --preset msvc-release

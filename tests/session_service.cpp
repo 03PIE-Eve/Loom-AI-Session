@@ -1,7 +1,11 @@
+/** @file session_service.cpp
+ * @brief 使用临时历史库和本地网关替身验证会话服务的订阅与恢复。
+ */
 #include "service_fixtures.hpp"
 
 namespace {
 using namespace fixtures;
+/** @brief 在同一会话中撤销和重新接入增强，核对在途轮次及历史边界。 */
 void verify()
 {
     QTemporaryDir temp;
@@ -206,9 +210,28 @@ void verify()
             gateway->requests.size() == count, "Cancelled preparation wrote a turn");
     require(compact.retire().hasValue(), "Strategy retirement failed");
     until([&] { return !summary.available; }, "Strategy retirement not observed");
+    wait(compact.whenUnused());
+    require(compact.release().hasValue(), "Strategy binding still retained");
     wait(preview(), false);
     wait(summaries.invoke([&](SessionSummaryPort& port) { return port.restore(sessionId); }));
-    send({sessionId, "s4", "Fourth prompt", route});
+    const auto liveSession = lookup().value();
+    submit({sessionId, "s4", "Fourth prompt", route});
+    until([&] { return gateway->requests.size() == count + 1; }, "Direct generation unavailable without compaction");
+    const auto directRun = view.turns.last().runId;
+    auto replacement = kernel.services().stage<CompactionPort>({compactionKey}, std::make_shared<Strategy>()).value();
+    require(replacement.publish().hasValue(), "Replacement strategy failed to publish");
+    until([&] { return summary.available; }, "Strategy did not rebind during direct generation");
+    require(replacement.snapshot().value().committedLeases == 1, "Duplicate compaction binding");
+    require(replacement.retire().hasValue(), "Replacement retirement failed");
+    wait(replacement.whenUnused());
+    require(replacement.release().hasValue() && !summary.available, "Replacement strategy did not detach");
+    require(liveSession.withService([](SessionPort&) {}).hasValue() && view.selectedId == sessionId && view.busy &&
+            view.turns.last().runId == directRun && !gateway->requests.last().cancel.isCancellationRequested(),
+            "Optional strategy changes interrupted the direct generation");
+    gateway->respond("Public answer");
+    until([&] { return !view.busy; }, "Direct answer did not settle after compaction changes");
+    require(view.turns.last().answer == "Public answer" && gateway->requests.size() == count + 1,
+            "Direct answer lost or request duplicated");
     require(gateway->requests.last().messages.size() == 7, "Restored history unavailable after strategy removal");
 
     SubmitIntent file{sessionId, "file", "Review file", route};
@@ -542,6 +565,7 @@ void verify()
 }
 }
 
+/** @brief 启动 Qt 事件循环环境，失败时输出未满足的约束。 */
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
