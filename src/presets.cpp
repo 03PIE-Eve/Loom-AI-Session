@@ -1,3 +1,6 @@
+/** @file presets.cpp
+ * @brief 维护会话可见的模式和模型步骤。
+ */
 #include "session_service.hpp"
 #include "skill_route.hpp"
 #include <loom_ai/workspace_search_skill.hpp>
@@ -65,15 +68,17 @@ bool SessionService::offers(const QString& preset) const
     return false;
 }
 
+/** @brief 目录变化都通知界面，只有重试范围或工具变化才撤回原确认。 */
 void SessionService::refreshPresets()
 {
     const auto choices = presets();
     const auto& old = snapshot_.presets;
-    if ((!retryTools_ || sameTools(*retryTools_, materialTools())) &&
-        choices.size() == old.size() && std::equal(choices.cbegin(), choices.cend(), old.cbegin(),
+    const bool toolsChanged = retryTools_ && !sameTools(*retryTools_, materialTools());
+    if (!toolsChanged && std::equal(choices.cbegin(), choices.cend(), old.cbegin(), old.cend(),
             [](const AgentPreset& a, const AgentPreset& b) { return a.id == b.id && a.label == b.label; })) return;
+    const bool retryChanged = toolsChanged || !sameRetryPresets(old, choices);
     snapshot_.presets = choices;
-    refreshRetries(true);
+    if (retryChanged) refreshRetries(true);
     publish();
 }
 
