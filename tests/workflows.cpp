@@ -1,28 +1,10 @@
-#include "service_fixtures.hpp"
+/** @file workflows.cpp
+ * @brief 验证模板工作流、团队和委派审阅的完整会话。
+ */
+#include "team_fixture.hpp"
 
 namespace {
 using namespace fixtures;
-
-class Team final : public TeamTextPort {
-public:
-    QString instructions = "Summarize";
-    TeamTextIdentity identity;
-    std::shared_ptr<TeamTextResult> output;
-    pr::Promise<void> done;
-    std::optional<TeamTextDefinition> definition() const override
-    {
-        return TeamTextDefinition{teamTextDefinitionId, "Review",
-                                  skillPresetId("loom.summary", "1.0.0", QString(64, 'a'), instructions)};
-    }
-    Task start(TeamTextIdentity scope, pr::CancellationToken, std::shared_ptr<TeamTextResult> out) override
-    {
-        identity = scope;
-        output = out;
-        output->identity = scope;
-        done = pr::Promise<void>();
-        return done.task();
-    }
-};
 
 class Board final : public TeamTextBoardPort {
 public:

@@ -1,3 +1,6 @@
+/** @file retries.cpp
+ * @brief 从原任务快照和当前可用服务推导重试资格，并复核受理范围。
+ */
 #include "session_service.hpp"
 #include "skill_route.hpp"
 #include <loom_ai/workspace_search_skill.hpp>
@@ -12,6 +15,15 @@ namespace pr = plugin_runtime;
 using namespace ports;
 
 namespace {
+/** @brief 只有走原任务重试入口的模式参与确认。工作区检索需要独立的目录授权。 */
+bool retryPreset(const QString& id)
+{
+    return id.isEmpty() || id == "analysis" || id == "plan" || id == "material-workflow" ||
+           id == "plan-review" || id == "user-question" || id == "delegated-review" || id == "skill-routing" ||
+           (isSkillPreset(id) && !isWorkspaceSearchSkillPreset(id));
+}
+
+/** @brief 校验上次运行的类型、结果和可重用的原始附件快照。 */
 bool canRetry(const HistoryTurn& turn)
 {
     if (turn.provider != "vllm" || turn.taskId.isEmpty() || turn.runId.isEmpty() || turn.prompt.trimmed().isEmpty() ||
@@ -28,14 +40,10 @@ bool canRetry(const HistoryTurn& turn)
     }
     const auto& id = turn.presetId;
     if (turn.mode == "direct") return id.isEmpty();
-    if (id == "material-workflow")
-        return turn.mode == "agent" && turn.materials.size() == 1 &&
-               (turn.workflowDecision == HistoryTurn::ReadDecision::None ||
-                turn.workflowDecision == HistoryTurn::ReadDecision::Allowed);
-    // A new workspace search needs a new directory grant.
-    return turn.mode == "agent" && (id.isEmpty() || id == "analysis" || id == "plan" ||
-        id == "plan-review" || id == "user-question" || id == "delegated-review" || id == "skill-routing" ||
-        (isSkillPreset(id) && !isWorkspaceSearchSkillPreset(id)));
+    if (turn.mode != "agent" || !retryPreset(id)) return false;
+    return id != "material-workflow" || (turn.materials.size() == 1 &&
+        (turn.workflowDecision == HistoryTurn::ReadDecision::None ||
+         turn.workflowDecision == HistoryTurn::ReadDecision::Allowed));
 }
 
 template<class Port>
@@ -54,6 +62,18 @@ Task expired()
     return pr::failedTask(pr::makeError(pr::ErrorCode::InvalidArgument, "原任务、模型或重试许可已变化，请重新确认。"));
 }
 } // namespace
+
+/** @brief 只在目录变动时比较重试可见的标识、名称和次序，保留技能选择的显示顺序。 */
+bool sameRetryPresets(const QVector<AgentPreset>& previous, const QVector<AgentPreset>& next)
+{
+    const auto choices = [](const QVector<AgentPreset>& presets) {
+        QVector<QPair<QString, QString>> result;
+        for (const auto& preset : presets)
+            if (retryPreset(preset.id)) result.append(qMakePair(preset.id, preset.label));
+        return result;
+    };
+    return choices(previous) == choices(next);
+}
 
 QVector<RetryRecord> retryRecordsFor(const QString& history, const QString& session, const QString& workspace,
                                     const QVector<HistoryTurn>& turns)

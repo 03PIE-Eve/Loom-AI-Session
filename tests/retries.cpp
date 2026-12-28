@@ -1,4 +1,7 @@
-#include "service_fixtures.hpp"
+/** @file retries.cpp
+ * @brief 验证重试资格、确认范围和派发结果。
+ */
+#include "team_fixture.hpp"
 #include <loom_ai/skills.hpp>
 #include <algorithm>
 
@@ -55,6 +58,7 @@ void eligibility()
     require(!eligible(), "A changed file destination remained eligible");
 }
 
+/** @brief 在真实服务目录中检查原任务快照、服务换代和模式变化。 */
 void verify()
 {
     QTemporaryDir temp;
@@ -230,7 +234,21 @@ void verify()
     until([&] { return !offer(withMaterial).token.isEmpty(); }, "Enabled material tool missing");
     wait(submit(oldTool, "stale-material-generation", route), false);
     require(agent->input.runId.isEmpty(), "A stale confirmation reached Agent");
-    wait(submit(offer(withMaterial), "retry-material", route));
+    // 模拟重开后团队模式迟到。资料确认在菜单更新前取得，派发时仍须检查资料工具。
+    const auto confirmed = offer(withMaterial);
+    auto group = kernel.services().stage<TeamTextPort>({teamTextKey}, std::make_shared<Team>()).value();
+    const auto teamVisible = [&] {
+        return std::any_of(view.presets.cbegin(), view.presets.cend(),
+                           [](const AgentPreset& preset) { return preset.id == teamTextPreset; });
+    };
+    require(group.publish().hasValue(), "Team mode unavailable");
+    until(teamVisible, "Team mode missing after registration");
+    require(!confirmed.token.isEmpty() && offer(withMaterial).token == confirmed.token,
+            "Team registration invalidated the material retry");
+    require(group.retire().hasValue(), "Team mode retirement failed");
+    until([&] { return !teamVisible(); }, "Retired team mode remained");
+    require(offer(withMaterial).token == confirmed.token, "Team retirement invalidated the material retry");
+    wait(submit(confirmed, "retry-material", route));
     until([&] { return agent->input.runId == view.turns.last().runId; }, "Agent was not dispatched");
     const auto& snapshots = agent->input.snapshots;
     require(agent->input.prompt == "prompt-agent-file" && snapshots.size() == 1 && snapshots.first().bytes.isEmpty() &&
