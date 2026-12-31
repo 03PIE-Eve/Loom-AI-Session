@@ -1,3 +1,6 @@
+/** @file local_data_uninstall.cpp
+ * @brief 在临时目录中验证会话库的归属、占用和清理顺序。
+ */
 #include "history_location.hpp"
 #include "history_store.hpp"
 #include "local_data_uninstall.hpp"
@@ -125,6 +128,62 @@ void rejectLockedOrSharedDataBeforeDeletion()
     check(deleteSessionLocalData(profile, {}).hasValue() && !exists(first, "history.sqlite3") &&
           !exists(last, "history.sqlite3") && !QFileInfo::exists(registry), "Purge could not retry after removing the obstruction");
 }
+
+/** @brief 覆盖事务日志先越界、本机默认库及多字节自选库的写入、重开和完全卸载。 */
+void longHistoryPaths()
+{
+    QTemporaryDir sandbox;
+    check(sandbox.isValid(), "Cannot create long path fixture");
+    const auto profile = pathIn(sandbox.path(), QString(160, QLatin1Char('p')));
+    const auto managed = defaultHistoryLocation(profile, {"loom"});
+    // 正常临时目录下主文件长 252，追加 -journal 才会触及 MAX_PATH。
+    const auto base = pathIn(sandbox.path(), "history.sqlite3");
+    const auto boundary = pathIn(sandbox.path(), QString(qMax(1, 252 - base.size() - 1), QLatin1Char('b')));
+    auto chosen = sandbox.path();
+    for (int i = 0; i < 5; ++i) chosen = pathIn(chosen, QString(76, QChar(u'库')));
+    // 旧版本在建立事务日志前可能已经创建了空主文件。
+    check(QDir().mkpath(boundary), "Cannot seed database at journal boundary");
+    writeFile(pathIn(boundary, "history.sqlite3"), {});
+    const auto foreign = pathIn(chosen, "foreign");
+    check(QDir().mkpath(foreign), "Cannot create unrelated database fixture");
+    writeFile(pathIn(foreign, "history.sqlite3"), "not a Loom database");
+    writeFile(pathIn(foreign, "history.sqlite3-wal"), "unrelated sidecar");
+
+    for (const auto& directory : {boundary, managed.directory, chosen}) {
+        QString conversation, scope;
+        {
+            HistoryStore store(directory);
+            scope = store.reminderScope();
+            conversation = store.createConversation(QStringLiteral("长路径"));
+            const auto run = store.submit({conversation, "req", "hello", "replay", "fixed", "replay://local"});
+            check(store.finish(run.runId, run.attemptId, HistoryOutcome::Completed, "saved"), "Write failed");
+        }
+        HistoryStore reopened(directory);
+        const auto turns = reopened.turns(conversation);
+        check(!scope.isEmpty() && reopened.reminderScope() == scope && turns.size() == 1 &&
+              turns.front().text == "saved", "Reopened history changed");
+    }
+    check(registerSessionHistoryDirectory(profile, boundary), "Boundary registration failed");
+    check(registerSessionHistoryDirectory(profile, foreign), "Foreign directory registration failed");
+    check(saveHistoryLocation(managed.choiceFile, chosen) &&
+          defaultHistoryLocation(profile, {"loom"}).directory == chosen, "Long path selection failed");
+    writeFile(pathIn(chosen, "export.md"), "user export");
+    writeFile(pathIn(boundary, "history.sqlite3-journal"), "owned journal");
+    {
+        HistoryStore active(chosen);
+        check(!deleteSessionLocalData(profile, {}).hasValue(), "Open long history was skipped");
+        check(exists(managed.directory, "history.sqlite3") && exists(boundary, "history.sqlite3-journal") &&
+              QFileInfo::exists(managed.choiceFile), "Long path preflight removed data");
+    }
+    check(deleteSessionLocalData(profile, {}).hasValue(), "Long history cleanup failed");
+    for (const auto& directory : {boundary, managed.directory, chosen})
+        check(!exists(directory, "history.sqlite3"), "Long database survived cleanup");
+    check(!exists(boundary, "history.sqlite3-journal") && !QFileInfo::exists(managed.choiceFile) &&
+          exists(chosen, "export.md"), "Cleanup removed an export or retained metadata");
+    check(deleteSessionLocalData(profile, {}).hasValue(), "Repeated long path cleanup failed");
+    check(exists(foreign, "history.sqlite3") && exists(foreign, "history.sqlite3-wal"),
+          "Cleanup removed an unrelated long path database or sidecar");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -133,6 +192,7 @@ int main(int argc, char** argv)
     try {
         purgeAllDiscoveredHistories();
         rejectLockedOrSharedDataBeforeDeletion();
+        longHistoryPaths();
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
