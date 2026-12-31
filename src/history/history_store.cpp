@@ -5,6 +5,7 @@
 #include <loom_ai/delegated_review.hpp>
 #include <loom_ai/platform_tools.hpp>
 #include <loom_ai/workspace_search_skill.hpp>
+#include <plugin_runtime/module/qt_local_data_files.hpp>
 
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -1006,18 +1007,21 @@ struct HistoryStore::Database {
     }
 };
 
+/** @brief 用原路径标识历史库，仅在 SQLite 打开文件时转换为本机长路径。 */
 HistoryStore::HistoryStore(const QString& directory) : database_(std::make_unique<Database>())
 {
     require(QDir::isAbsolutePath(directory), "History directory must be absolute");
-    QDir dir(directory);
+    QDir dir(plugin_runtime::module::local_data::fixedDrivePath(directory));
+    const auto path = dir.absoluteFilePath(QStringLiteral("history.sqlite3"));
+    const auto native = plugin_runtime::module::local_data::nativeFilePath(path).toUtf8();
     require(dir.mkpath(QStringLiteral(".")), "Cannot create history directory");
-    const QByteArray path = dir.absoluteFilePath(QStringLiteral("history.sqlite3")).toUtf8();
-    const int rc = sqlite3_open_v2(path.constData(), &database_->handle,
-                                   SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_PRIVATECACHE, nullptr);
+    // 扩展前缀处理 Windows 的文件名上限，长路径 VFS 同时容纳多字节目录和事务日志。
+    const int rc = sqlite3_open_v2(native.constData(), &database_->handle,
+                                   SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_PRIVATECACHE, "win32-longpath");
     require(database_->handle != nullptr, "Cannot allocate history database connection");
     auto* db = database_->handle;
     check(db, rc);
-    database_->canonicalFile = QFileInfo(QString::fromUtf8(path)).canonicalFilePath().toUtf8();
+    database_->canonicalFile = QFileInfo(path).canonicalFilePath().toUtf8();
     execute(db, "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE;"
                 "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
     Transaction transaction(db);

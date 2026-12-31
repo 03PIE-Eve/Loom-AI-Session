@@ -1,6 +1,6 @@
 # Loom AI Session
 
-0.14.1 适用于 Loom 2.2.0（工作台契约 9）。请从 LLM 入口审阅同批的 UI 和 Session 配套包，换版后重启工作台。契约 8 的原生包无法混装。
+0.14.2 适用于 Loom 2.2.11（工作台契约 9）。请从 LLM 入口审阅同批的 UI 和 Session 配套包，换版后重启工作台。契约 8 的原生包无法混装。
 
 0.13.0 在「调用平台能力」模式下冻结本轮工具。计量与生成使用相同描述，模型的工具名称、调用编号和原始参数由 Session 登记。续写只接受 Harness 已完成回执所对应的获准投影。中断的已派发动作不自动重试，平台服务退出不影响直接问答。
 
@@ -14,7 +14,7 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 普通停用保留历史，完全卸载才删除本插件登记且能确认归属的会话数据库及附属文件。模型配置和凭据由网关插件管理。
 
-从 0.10.1 起，构建时需要提供 `plugin_runtime/module/qt_local_data_files.hpp` 的工作台 SDK。目录固定、文件句柄核验与释放由该头文件提供，会话库标识、登记位置和删除顺序仍由 Session 核对。
+0.14.2 使用 Workbench SDK 2.2.12 的本机文件接口。同一转换用于 SQLite 数据库和卸载时的文件句柄，覆盖默认、指定和切换过的本机固定盘目录。会话库身份、提醒与目录设置沿用原路径。若文件被占用，请关闭使用该目录的实例后重试，保留原库和登记记录。
 
 ## 可选功能
 
@@ -42,7 +42,7 @@ Loom 的独立会话服务。提供 `loom.ai.session` 和 `loom.ai.session-summa
 
 ## 构建
 
-在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.2.0（PluginRuntime 1.0.0）、Qt 5.15.2 和 LoomAiContracts 3.2.0。可选服务使用 SDK 提供的 `plugin_runtime/composition.hpp`。独立测试使用本地替身，无需启动模型。
+在 MSVC x64 开发环境中分别将 `PLUGIN_RUNTIME_WORKBENCH_SDK`、`PLUGIN_RUNTIME_QT5152_ROOT`、`LOOM_AI_CONTRACTS` 指向已安装的 Workbench SDK 2.2.12（PluginRuntime 1.0.0）、Qt 5.15.2 和 [LoomAiContracts 3.2.0 的 2.2.12 构建基线](https://github.com/03PIE-Eve/Loom-AI-Contracts/tree/c5c7577ceff930eadd49dc07a3d541ab68758480)。可选服务使用 SDK 提供的 `plugin_runtime/composition.hpp`。独立测试使用本地替身，无需启动模型。
 
 ```powershell
 cmake --preset msvc-release
